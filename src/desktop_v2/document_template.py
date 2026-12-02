@@ -217,13 +217,13 @@ class DocumentTemplateDialog(QDialog):
 
         self.confirmation_order = QCheckBox("확인서: 1식짜리 먼저, 2식·3식 순으로 배치")
         self.confirmation_order.setChecked(bool(self._current and self._current.confirmation_single_meal_first))
-        self.confirmation_order.setToolTip("관할동별 시트 안에서 1식·2식·3식 순으로 배치합니다. 해제하면 기존 출력 순서를 유지합니다.")
+        self.confirmation_order.setToolTip("관할동별 시트 안에서 1식·2식·3식 순으로 배치합니다. 같은 가구원 수끼리는 주소순으로 배치하며, 해제하면 주소순으로 배치합니다.")
         root.addWidget(self.confirmation_order)
 
         self.confirmation_next_weekend = QCheckBox("확인서: 다음 달로 넘어가는 토·일요일을 마지막 주 날짜에 포함")
         self.confirmation_next_weekend.setChecked(bool(self._current and self._current.confirmation_include_next_month_weekend))
         self.confirmation_next_weekend.setToolTip(
-            "월말이 금요일·토요일이면 다음 달 일요일까지 표시합니다. 예: 07.27~08.02 또는 10.26~11.01. "
+            "월말이 금요일·토요일이면 그 주의 끝까지 표시합니다. 월~일 기준은 일요일, 일~토 기준은 토요일까지입니다. "
             "날짜 표시만 바뀌며 식수는 식수·청구서 설정의 다음 달 식수 포함 여부를 따릅니다."
         )
         root.addWidget(self.confirmation_next_weekend)

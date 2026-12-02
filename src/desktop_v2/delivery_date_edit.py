@@ -32,6 +32,15 @@ class _DeliveryCalendar(QCalendarWidget):
             if weekday not in weekdays:
                 self.setWeekdayTextFormat(Qt.DayOfWeek(weekday + 1), disabled)
 
+    def set_weekdays(self, weekdays):
+        self._weekdays = weekdays
+        for weekday in range(7):
+            style = QTextCharFormat()
+            if weekday not in weekdays:
+                style.setForeground(self._unavailable_color)
+            self.setWeekdayTextFormat(Qt.DayOfWeek(weekday + 1), style)
+        self.updateCells()
+
     def _allowed(self, value: QDate) -> bool:
         return (
             value.isValid()
@@ -128,6 +137,12 @@ class DeliveryDateEdit(WheelSafeDateEdit):
         self.setCalendarWidget(_DeliveryCalendar(self._weekdays, self))
         # Install the existing wheel guard on the replacement calendar as well.
         self.setCalendarPopup(True)
+
+    def set_weekdays(self, weekdays):
+        allowed = frozenset(weekdays)
+        if allowed != self._weekdays:
+            self._weekdays = allowed
+            self.calendarWidget().set_weekdays(allowed)
 
     def selectAll(self) -> None:
         self.lineEdit().selectAll()

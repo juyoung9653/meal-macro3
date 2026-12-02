@@ -95,6 +95,26 @@ def session(tmp_path):
         yield opened
 
 
+def test_recurring_stop_round_trips_and_blocks_the_friday_breakfast_bundle(session):
+    from src.domain.meal_status_changes import build_meal_status_revision
+    from src.domain.status import MealStatus
+    from src.services.sqlite_document_service import prepare_monthly_document_data
+    roster = session.database.current_roster()
+    pid = roster.persons[0].person_id
+    period = InclusiveDateRange(DAY, DAY)
+    request = build_meal_status_revision(roster, pid, (Meal.BREAKFAST,), MealStatus.PAUSED, period,
+        actor=ACTOR, recorded_at=datetime(2026, 8, 28, tzinfo=UTC),
+        revision_id=uuid4(), event_ids={Meal.BREAKFAST: uuid4()}, weekdays=(4,))
+    session.append_revision(request.record)
+    restored = session.database.status_events(person_id=pid, meal=Meal.BREAKFAST)
+    assert restored[-1].weekdays == (4,)
+    snapshot = session.database.snapshot(request.record.metadata.revision_id)
+    report = prepare_monthly_document_data(snapshot, DAY, DAY, (Meal.BREAKFAST,))
+    assert all(item.person_id != pid for item in report.entitlements)
+    assert len(report.entitlements) == 9
+    session.database.check_integrity()
+
+
 def test_physical_breakfast_household_ids_hidden_fields_and_box():
     snapshot, roster = source()
     data = prepare_delivery_substitute_data(snapshot, DAY, Meal.BREAKFAST)

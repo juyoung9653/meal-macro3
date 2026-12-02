@@ -29,6 +29,7 @@ def needs_meal_status_sequence(record):
         ))
         and any(
             change.entity_kind == STATUS_EVENT_KIND and change.after is not None
+            and "weekdays" not in change.after
             and change.after.get("status") in (MealStatus.DELIVERY.value, MealStatus.STOPPED.value)
             for change in record.changes
         )
@@ -52,7 +53,7 @@ def prepare_meal_status_sequence(snapshot, record):
             entities[ref] = change.after
             if change.entity_kind == STATUS_EVENT_KIND:
                 event = status_event_from_state(change.entity_id, change.after)
-                if event.status in (MealStatus.DELIVERY, MealStatus.STOPPED):
+                if len(event.weekdays) == 7 and event.status in (MealStatus.DELIVERY, MealStatus.STOPPED):
                     changed.append(event)
     after = HistoricalSnapshot(record.metadata.revision_id, entities)
     roster = roster_from_historical_snapshot(after)
@@ -60,7 +61,8 @@ def prepare_meal_status_sequence(snapshot, record):
     calendar = school_lunch_calendar_from_snapshot(after)
     events_by_target = defaultdict(list)
     for event in status_events_from_historical_snapshot(after):
-        events_by_target[(event.person_id, event.meal)].append(event)
+        if len(event.weekdays) == 7:
+            events_by_target[(event.person_id, event.meal)].append(event)
     # Automatic same-month pause interpretation must not put explicitly stopped
     # recipients back into the route while saving another status change.
     histories = {

@@ -18,7 +18,7 @@ from src.domain.projections import (
 )
 from src.domain.revisions import ChangeOperation, HistoricalSnapshot, RevisionRecord, RevisionSource, format_revision_timestamp
 from src.domain.roster import InclusiveDateRange, Meal
-from src.domain.status import MealStatus
+from src.domain.status import ALL_WEEKDAYS, MealStatus, period_has_weekday
 from src.services.person_history import is_roster_import_history, meal_change_details
 
 
@@ -37,6 +37,7 @@ class MonthlyMealHistoryEntry:
     note: str = ""
     source_period: InclusiveDateRange | None = None
     target: MealHistoryTarget | None = None
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,14 +128,13 @@ def build_monthly_meal_history(
         if person is None:
             continue
         items = events[person_id, meal]
-        newer = items if event_id is None else items[next(index for index, item in enumerate(items) if item.event_id == event_id) + 1:]
-        spans = [period]
-        for event in newer:
-            spans = [part for span in spans for part in _subtract(span, event.period)]
-        for span in spans:
+        index = next((i for i, item in enumerate(items) if item.event_id == event_id), -1)
+        weekdays = ALL_WEEKDAYS if index < 0 else items[index].weekdays
+        for span, days in _remaining_spans(period, weekdays, items[index + 1:]):
             for enrollment_period in enrollments[person_id, meal]:
                 applicable = _intersection(span, enrollment_period)
-                if applicable is None or (not include_all_periods and not applicable.overlaps(selected)):
+                visible = applicable if include_all_periods or applicable is None else _intersection(applicable, selected)
+                if visible is None or not period_has_weekday(visible, days):
                     continue
                 profile = person.profile
                 rows.append(MonthlyMealHistoryEntry(
@@ -143,7 +143,7 @@ def build_monthly_meal_history(
                     metadata.display_code or format_revision_timestamp(metadata.recorded_at),
                     *corrections.get(target, meal_change_details(metadata.decisions)),
                     source_period=period,
-                    target=target,
+                    target=target, weekdays=days,
                 ))
     meal_order = {Meal.DINNER: 0, Meal.BREAKFAST: 1, Meal.LUNCH: 2}
     rows.sort(key=lambda row: (
@@ -151,6 +151,30 @@ def build_monthly_meal_history(
         str(row.person_id), meal_order[row.meal], row.status.value,
     ))
     return MonthlyMealHistory(snapshot.revision_id, year, month, tuple(rows))
+
+
+def _remaining_spans(period, weekdays, newer):
+    if weekdays == ALL_WEEKDAYS and all(item.weekdays == ALL_WEEKDAYS for item in newer):
+        spans = [period]
+        for item in newer:
+            spans = [part for span in spans for part in _subtract(span, item.period)]
+        for span in spans:
+            yield span, ALL_WEEKDAYS
+        return
+    groups = {}
+    for day in weekdays:
+        overrides = tuple(event.period for event in newer if day in event.weekdays)
+        groups.setdefault(overrides, []).append(day)
+    remaining = {}
+    for overrides, days in groups.items():
+        spans = [period]
+        for override in overrides:
+            spans = [part for span in spans for part in _subtract(span, override)]
+        for span in spans:
+            remaining.setdefault(span, []).extend(days)
+    for span, days in remaining.items():
+        if period_has_weekday(span, days):
+            yield span, tuple(sorted(days))
 
 
 def _intersection(first: InclusiveDateRange, second: InclusiveDateRange) -> InclusiveDateRange | None:

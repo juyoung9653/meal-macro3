@@ -48,6 +48,24 @@ def _actor() -> RevisionActor:
     return RevisionActor("tester", "S-1-5-21-test")
 
 
+def test_weekday_stop_repeats_across_months_until_resumed():
+    from dataclasses import replace
+    from src.domain.status import ALL_WEEKDAYS, resolve_status_history
+
+    roster = _roster(MealEnrollment(PERSON_ID, Meal.DINNER))
+    prepared = build_meal_status_revision(roster, PERSON_ID, (Meal.DINNER,), MealStatus.STOPPED,
+        InclusiveDateRange(STARTS_ON, None), actor=_actor(), recorded_at=RECORDED_AT,
+        revision_id=NEW_REVISION_ID, event_ids={Meal.DINNER: DINNER_EVENT_ID}, weekdays=(1, 3))
+    stop = prepared.events[0]
+    resume = replace(stop, event_id=BREAKFAST_EVENT_ID, status=MealStatus.DELIVERY,
+                     weekdays=ALL_WEEKDAYS, period=InclusiveDateRange(date(2026, 10, 5), None))
+    history = resolve_status_history(PERSON_ID, Meal.DINNER, (stop, resume))
+    assert history.status_on(date(2026, 9, 29)) is MealStatus.STOPPED
+    assert history.status_on(date(2026, 9, 30)) is MealStatus.DELIVERY
+    assert history.status_on(date(2026, 10, 1)) is MealStatus.STOPPED
+    assert history.status_on(date(2026, 10, 6)) is MealStatus.DELIVERY
+
+
 def test_one_revision_applies_per_meal_pause_periods_to_multiple_enrolled_meals():
     roster = _roster(
         MealEnrollment(PERSON_ID, Meal.BREAKFAST),

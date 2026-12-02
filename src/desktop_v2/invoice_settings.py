@@ -33,6 +33,12 @@ class InvoiceSettingsDialog(QDialog):
         guide.setWordWrap(True)
         layout.addWidget(guide)
         form = QFormLayout()
+        self.week_start = QComboBox()
+        self.week_start.addItem("월요일 ~ 일요일", False)
+        self.week_start.addItem("일요일 ~ 토요일", True)
+        self.week_start.setCurrentIndex(int(current.sunday_week_start))
+        self.week_start.setToolTip("월 전체 청구 식수와 금액은 같으며, 확인서의 주차별 날짜와 식수가 바뀝니다.")
+        form.addRow("청구 주 기준", self.week_start)
         self.history_columns = {}
         for profile in ("급식", "행복도시락"):
             combo = QComboBox()
@@ -62,7 +68,8 @@ class InvoiceSettingsDialog(QDialog):
     def selection(self):
         return InvoiceSettings(self.include_next_month.isChecked(),
                                self.history_columns["급식"].currentData(),
-                               self.history_columns["행복도시락"].currentData())
+                               self.history_columns["행복도시락"].currentData(),
+                               sunday_week_start=self.week_start.currentData())
 
 
 class InvoiceSettingsController:

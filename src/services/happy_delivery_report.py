@@ -82,7 +82,7 @@ def prepare_happy_report_data(snapshot, period_start, period_end, meals, *,
     if allowed is not None and (not allowed or allowed - set(delivery_forms_from_snapshot(snapshot))):
         raise ValueError("일일식수 배송 형태를 확인해주세요.")
     sample_start = period_start - timedelta(days=28)
-    remark_shipments = happy_recipient_presences(snapshot, roster, sample_start, period_end, meals)
+    remark_shipments = happy_recipient_presences(snapshot, roster, sample_start, period_end, meals, include_paused=False)
 
     def form_for(shipment):
         return next((item.form for item in roster.delivery_settings_for(shipment.person_id,
@@ -211,9 +211,9 @@ def prepare_happy_report_data(snapshot, period_start, period_end, meals, *,
                 lunch_on=references.get((day, Meal.LUNCH)), show_lunch=show_lunch))
         day += timedelta(days=1)
     target_shipments = tuple(item for item in shipments if period_start <= item.delivery_on <= period_end)
-    manifest = {"happy_report_contract_version": 5,
+    manifest = {"happy_report_contract_version": 6,
         "source_revision_id": str(snapshot.revision_id),
-        "recipient_basis": "enrolled_delivery_or_paused",
+        "recipient_basis": "enrolled_delivery",
         "display_reference_days": [{"date": report.delivery_date.isoformat(),
             "breakfast": report.breakfast_on.isoformat() if report.breakfast_on else None,
             "dinner": report.dinner_on.isoformat() if report.dinner_on else None,

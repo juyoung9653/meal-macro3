@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from src.domain.roster import Meal
+from src.domain.meal_status_projection import delivery_status_on
 from src.domain.projections import status_events_from_historical_snapshot
 from src.domain.pause_conversion import pause_conversion_from_snapshot
 from src.domain.status import MealStatus, resolve_status_history
@@ -25,7 +26,7 @@ class HappyRecipientPresence:
         return 1
 
 
-def happy_recipient_presences(snapshot, roster, starts_on, ends_on, meals):
+def happy_recipient_presences(snapshot, roster, starts_on, ends_on, meals, *, include_paused=True):
     events = {}
     for event in status_events_from_historical_snapshot(snapshot):
         events.setdefault((event.person_id, event.meal), []).append(event)
@@ -33,13 +34,16 @@ def happy_recipient_presences(snapshot, roster, starts_on, ends_on, meals):
     histories = {(person.person_id, meal): resolve_status_history(person.person_id, meal,
         tuple(events.get((person.person_id, meal), ())), same_month_pause=same_month)
         for person in roster.persons for meal in meals}
+    visible_statuses = {MealStatus.DELIVERY, MealStatus.PAUSED} if include_paused else {MealStatus.DELIVERY}
     result = []
     day = starts_on
     while day <= ends_on:
         for person in roster.persons:
             enrolled = roster.meals_for(person.person_id, on=day)
             for meal in meals:
-                if meal in enrolled and histories[person.person_id, meal].status_on(day) is not MealStatus.STOPPED:
+                if meal in enrolled and delivery_status_on(
+                    roster, histories[person.person_id, meal], person.person_id, meal, day
+                ) in visible_statuses:
                     result.append(HappyRecipientPresence(person.person_id, meal, day))
         day += timedelta(days=1)
     return tuple(result)

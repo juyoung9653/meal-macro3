@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from uuid import UUID
 
 from .roster import InclusiveDateRange, Meal
+
+
+ALL_WEEKDAYS = tuple(range(7))
+
+
+def weekday_suffix(weekdays: tuple[int, ...]) -> str:
+    return "" if not weekdays or weekdays == ALL_WEEKDAYS else " (매주 " + "·".join("월화수목금토일"[day] for day in weekdays) + ")"
+
+
+def period_has_weekday(period: InclusiveDateRange, weekdays: tuple[int, ...]) -> bool:
+    start = period.starts_on or date.min
+    end = period.ends_on or date.max
+    return any((day - start.weekday()) % 7 <= (end - start).days for day in weekdays)
+
+
+def _validate_weekdays(days: tuple[int, ...]) -> None:
+    if (not isinstance(days, tuple) or not days or any(type(day) is not int or day not in ALL_WEEKDAYS for day in days)
+            or tuple(sorted(set(days))) != days):
+        raise ValueError("적용할 요일을 하나 이상 선택해주세요.")
 
 
 class MealStatus(StrEnum):
@@ -28,8 +47,10 @@ class StatusEvent:
     period: InclusiveDateRange
     recorded_at: datetime
     source_text: str | None = None
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS
 
     def __post_init__(self) -> None:
+        _validate_weekdays(self.weekdays)
         for value, label in (
             (self.event_id, "사건 ID"),
             (self.revision_id, "revision ID"),
@@ -67,6 +88,10 @@ class StatusInterval:
     status: MealStatus
     period: InclusiveDateRange
     source_event_ids: tuple[UUID, ...]
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS
+
+    def contains(self, day: date) -> bool:
+        return self.period.contains(day) and day.weekday() in self.weekdays
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, MealStatus):
@@ -111,21 +136,25 @@ class StatusHistory:
                 raise ValueError("상태 사건 ID가 중복되었습니다.")
             event_ids.add(event.event_id)
 
-        previous: StatusInterval | None = None
+        previous_by_day = {}
         for interval in intervals:
             if not isinstance(interval, StatusInterval):
                 raise TypeError("intervals에는 StatusInterval만 허용됩니다.")
             unknown = set(interval.source_event_ids) - event_ids
             if unknown:
                 raise ValueError("계산된 상태 기간이 없는 원본 사건을 참조합니다.")
-            if previous is not None:
+            _validate_weekdays(interval.weekdays)
+            for weekday in interval.weekdays:
+                previous = previous_by_day.get(weekday)
+                previous_by_day[weekday] = interval
+                if previous is None:
+                    continue
                 if previous.period.overlaps(interval.period):
                     raise ValueError("계산된 상태 기간은 서로 겹칠 수 없습니다.")
                 if _sort_start(previous.period) > _sort_start(interval.period):
                     raise ValueError("계산된 상태 기간은 날짜순이어야 합니다.")
                 if _is_contiguous_same_status(previous, interval):
                     raise ValueError("연속된 같은 상태 기간은 하나로 묶어야 합니다.")
-            previous = interval
 
         object.__setattr__(self, "events", events)
         object.__setattr__(self, "intervals", intervals)
@@ -136,7 +165,7 @@ class StatusHistory:
         if isinstance(day, datetime) or not isinstance(day, date):
             raise TypeError("조회일은 date여야 합니다.")
         for interval in self.intervals:
-            if interval.period.contains(day):
+            if interval.contains(day):
                 return interval.status
         return MealStatus.DELIVERY
 
@@ -180,6 +209,24 @@ def resolve_status_history(
         if event.person_id != person_id or event.meal is not meal:
             raise ValueError("상태 사건의 사람·식종이 이력과 다릅니다.")
 
+    if any(event.weekdays != ALL_WEEKDAYS for event in events):
+        groups = {}
+        for weekday in ALL_WEEKDAYS:
+            applicable = tuple(event for event in events if weekday in event.weekdays)
+            groups.setdefault(applicable, []).append(weekday)
+        by_interval = {}
+        for applicable, weekdays in groups.items():
+            for interval in _resolve_intervals(applicable, same_month_pause):
+                by_interval.setdefault(interval, []).extend(weekdays)
+        intervals = tuple(replace(item, weekdays=tuple(sorted(days))) for item, days in
+                          sorted(by_interval.items(), key=lambda pair: _sort_start(pair[0].period))
+                          if period_has_weekday(item.period, days))
+    else:
+        intervals = _resolve_intervals(events, same_month_pause)
+    return StatusHistory(person_id, meal, events, intervals)
+
+
+def _resolve_intervals(events, same_month_pause):
     boundaries: set[int] = set()
     event_bounds: list[tuple[int | None, int | None]] = []
     for event in events:
@@ -228,8 +275,7 @@ def resolve_status_history(
         )
 
     interpreted = _interpret_temporary_stops(painted) if same_month_pause else painted
-    intervals = _coalesce_painted_intervals(interpreted)
-    return StatusHistory(person_id, meal, events, intervals)
+    return _coalesce_painted_intervals(interpreted)
 
 
 def _interpret_temporary_stops(

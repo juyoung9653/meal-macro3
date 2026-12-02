@@ -1,5 +1,5 @@
 """Placeholder delivery forms: insert repeated rows and retain Excel styles."""
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 import re
 
@@ -7,6 +7,7 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.translate import Translator
+from openpyxl.utils import quote_sheetname
 from openpyxl.utils.datetime import to_excel
 from openpyxl.worksheet.cell_range import CellRange
 
@@ -209,6 +210,87 @@ def _write(cell, value, workbook):
             cell.data_type = "s"
 
 
+def region_sheet_name(workbook, region, sheet):
+    base = re.sub(r"[\\/\?\*\[\]:\x00-\x1f]", "_", region).strip("'") or "관할동 미지정"
+    used = {item.title.casefold() for item in workbook if item is not sheet}
+    name = base[:31]
+    index = 2
+    while name.casefold() in used:
+        suffix = f"_{index}"
+        name = base[:31 - len(suffix)] + suffix
+        index += 1
+    return name
+
+
+def _rename_formula_sheet(ws, original, replacement):
+    """Keep explicit references to the form valid after giving each route a sheet."""
+    if original == replacement:
+        return
+    for cell in ws._cells.values():
+        if cell.data_type != "f" or not isinstance(cell.value, str) or "!" not in cell.value:
+            continue
+        tokens = Tokenizer(cell.value).items
+        for token in tokens:
+            if token.subtype == "RANGE":
+                prefix, separator, address = token.value.rpartition("!")
+                if separator and prefix.strip("'").replace("''", "'").casefold() == original.casefold():
+                    token.value = quote_sheetname(replacement) + "!" + address
+        cell.value = "=" + "".join(token.value for token in tokens)
+
+
+def _table_name(workbook, base):
+    index = 2
+    while workbook._duplicate_name(f"{base}_{index}"):
+        index += 1
+    return f"{base}_{index}"
+
+
+def _fill_mapped_sheet(workbook, ws, data, options, mapping, rows, start, end):
+    if not any(TOKEN.search(str(cell.value or "")) for row in ws.iter_rows(min_row=start, max_row=end) for cell in row):
+        raise ValueError("복사할 행에 플레이스홀더가 없습니다. 대상자 항목이 들어 있는 행을 선택해주세요.")
+    height = _repeat_rows(ws, start, end, len(rows))
+    _trim_blank_tail(ws, start + height * len(rows) - 1)
+    context = {"delivery_day": data.day, "driver_label": rows[0].driver_label,
+               "meal_title": data.meal.value + "명단", "meal_label": data.meal.value,
+               "jurisdiction": ", ".join(dict.fromkeys(row.values.get("jurisdiction", "") for row in rows
+                                                       if row.values.get("jurisdiction")))}
+    context["jurisdiction_join"] = ", ".join(dict.fromkeys(
+        value.strip() for row in rows
+        if (value := row.values.get("jurisdiction", "")) and value.strip()))
+    for row in ws:
+        for cell in row:
+            if cell.data_type == "f" or not isinstance(cell.value, str):
+                continue
+            matches = list(TOKEN.finditer(cell.value))
+            if not matches:
+                continue
+            in_body = start <= cell.row < start + height * len(rows)
+            person = rows[(cell.row - start) // height] if in_body else None
+            def resolve(key):
+                values = {**context, **dict(person.values)} if person else dict(context)
+                values["row_number"] = (cell.row - start) // height + 1 if person else ""
+                if person and options.sheets_by_jurisdiction:
+                    values["row_number"] = int(person.values["row_number"])
+                values["jurisdiction_join"] = context["jurisdiction_join"]
+                values["delivery_day"] = data.day
+                values["meal_label"], values["meal_title"] = data.meal.value, data.meal.value + "명단"
+                for source in (mapping.get(key, ""), options.template_fallbacks.get(key, "")):
+                    if source == KEEP:
+                        return "{" + key + "}"
+                    value = values.get(source, "")
+                    if value is None or (isinstance(value, str) and not value.strip()):
+                        continue
+                    if source.startswith("receives:") or source == "meal_receives":
+                        return 1
+                    return value
+                return ""
+            if len(matches) == 1 and matches[0].group(0) == cell.value:
+                value = resolve(matches[0].group(1))
+            else:
+                value = TOKEN.sub(lambda match: str(resolve(match.group(1))), cell.value)
+            _write(cell, value, workbook)
+
+
 def build_mapped_delivery_workbook(path, data, options):
     workbook = load_workbook(path)
     try:
@@ -216,7 +298,6 @@ def build_mapped_delivery_workbook(path, data, options):
         if form is None:
             workbook.close()
             return None
-        rows = data.selected_rows(options)
         mapping = {**form.defaults, **options.template_mapping}
         if (set(mapping) | set(options.template_fallbacks)) - set(form.targets):
             raise ValueError("양식의 플레이스홀더가 바뀌었습니다. 배송목록의 양식 항목 연결을 다시 확인해주세요.")
@@ -228,47 +309,31 @@ def build_mapped_delivery_workbook(path, data, options):
         if not 1 <= start <= end <= form.max_row:
             raise ValueError("복사할 행이 양식 범위를 벗어났습니다. 시작 행과 끝 행을 다시 선택해주세요.")
         ws = workbook[form.sheet]
-        if not any(TOKEN.search(str(cell.value or "")) for row in ws.iter_rows(min_row=start, max_row=end) for cell in row):
-            raise ValueError("복사할 행에 플레이스홀더가 없습니다. 대상자 항목이 들어 있는 행을 선택해주세요.")
-        height = _repeat_rows(ws, start, end, len(rows))
-        _trim_blank_tail(ws, start + height * len(rows) - 1)
-        context = {"delivery_day": data.day, "driver_label": rows[0].driver_label,
-                   "meal_title": data.meal.value + "명단", "meal_label": data.meal.value,
-                   "jurisdiction": ", ".join(dict.fromkeys(row.values.get("jurisdiction", "") for row in rows
-                                                           if row.values.get("jurisdiction")))}
-        context["jurisdiction_join"] = ", ".join(dict.fromkeys(
-            value.strip() for row in rows
-            if (value := row.values.get("jurisdiction", "")) and value.strip()))
-        for row in ws:
-            for cell in row:
-                if cell.data_type == "f" or not isinstance(cell.value, str):
-                    continue
-                matches = list(TOKEN.finditer(cell.value))
-                if not matches:
-                    continue
-                in_body = start <= cell.row < start + height * len(rows)
-                person = rows[(cell.row - start) // height] if in_body else None
-                def resolve(key):
-                    values = {**context, **dict(person.values)} if person else dict(context)
-                    values["row_number"] = (cell.row - start) // height + 1 if person else ""
-                    values["jurisdiction_join"] = context["jurisdiction_join"]
-                    values["delivery_day"] = data.day
-                    values["meal_label"], values["meal_title"] = data.meal.value, data.meal.value + "명단"
-                    for source in (mapping.get(key, ""), options.template_fallbacks.get(key, "")):
-                        if source == KEEP:
-                            return "{" + key + "}"
-                        value = values.get(source, "")
-                        if value is None or (isinstance(value, str) and not value.strip()):
-                            continue
-                        if source.startswith("receives:") or source == "meal_receives":
-                            return 1
-                        return value
-                    return ""
-                if len(matches) == 1 and matches[0].group(0) == cell.value:
-                    value = resolve(matches[0].group(1))
-                else:
-                    value = TOKEN.sub(lambda match: str(resolve(match.group(1))), cell.value)
-                _write(cell, value, workbook)
+        groups = data.sheet_groups(options)
+        sheets = [ws]
+        for _ in range(1, len(groups)):
+            target = workbook.copy_worksheet(ws)
+            target.print_area = [str(area) for area in ws._print_area.ranges]
+            target.print_title_rows = ws.print_title_rows
+            target.print_title_cols = ws.print_title_cols
+            for attr in ("views", "data_validations", "conditional_formatting", "row_breaks",
+                         "col_breaks", "auto_filter", "HeaderFooter", "_charts", "_images"):
+                setattr(target, attr, deepcopy(getattr(ws, attr)))
+            for table in ws.tables.values():
+                cloned = deepcopy(table)
+                cloned.displayName = _table_name(workbook, table.displayName)
+                cloned.name = cloned.displayName
+                target.add_table(cloned)
+            sheets.append(target)
+        for sheet, (region, rows) in zip(sheets, groups.items()):
+            if region is not None:
+                sheet.title = region_sheet_name(workbook, region, sheet)
+                _rename_formula_sheet(sheet, form.sheet, sheet.title)
+            _fill_mapped_sheet(workbook, sheet, data, options, mapping, rows, start, end)
+        if options.sheets_by_jurisdiction:
+            for support in workbook:
+                if support not in sheets:
+                    _rename_formula_sheet(support, form.sheet, sheets[0].title)
         return workbook
     except Exception:
         workbook.close()

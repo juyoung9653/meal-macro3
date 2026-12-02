@@ -57,6 +57,20 @@ def _histories():
     }
 
 
+def test_weekday_stop_editor_accepts_recurring_days_and_shows_them_in_summary(app):
+    roster = _roster()
+    dialog = MealStatusChangeDialog(roster.person(PERSON_ID), roster, _histories(),
+                                    ANCHOR_DAY, Meal.DINNER, MealStatus.STOPPED)
+    dialog._use_weekdays.setChecked(True)
+    assert not dialog._save_button.isEnabled()
+    dialog._weekday_checks[0].setChecked(True)
+    dialog._weekday_checks[2].setChecked(True)
+    assert dialog.selected_weekdays() == (0, 2)
+    assert "매주 월·수" in dialog._summary_text.text()
+    assert dialog._save_button.isEnabled()
+    dialog.close()
+
+
 def test_delivery_allows_unenrolled_meal_and_summary_marks_auto_add(
     app: QApplication,
 ):

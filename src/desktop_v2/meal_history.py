@@ -12,7 +12,7 @@ from src.domain.meal_history_details import meal_history_details
 from src.domain.meal_history_cancellation import MealHistoryTarget, cancelled_meal_history_targets
 from src.domain.projections import ENROLLMENT_KIND, STATUS_EVENT_KIND, enrollments_from_state, status_event_from_state
 from src.domain.revisions import ChangeOperation, RevisionRecord, RevisionSource, format_revision_timestamp
-from src.domain.status import MealStatus, StatusEvent
+from src.domain.status import MealStatus, StatusEvent, weekday_suffix
 from src.services.person_history import is_roster_import_history, meal_change_details
 
 MEAL_HISTORY_HEADINGS = ("식종", "구분", "접수 경로", "기간", "비고", "변경자", "변경번호")
@@ -32,7 +32,9 @@ def meal_status_summary(event: StatusEvent) -> tuple[str, str, str]:
     end = (
         ends_on.isoformat() if ends_on is not None else "종료일 미지정"
     ) if event.status is MealStatus.PAUSED else ""
-    return event.meal.value, category, f"{start} ~ {end}"
+    if len(event.weekdays) < 7 and ends_on is not None:
+        end = ends_on.isoformat()
+    return event.meal.value, category, f"{start} ~ {end}{weekday_suffix(event.weekdays)}"
 
 
 def build_person_meal_history_rows(

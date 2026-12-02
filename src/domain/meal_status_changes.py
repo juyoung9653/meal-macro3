@@ -12,7 +12,7 @@ from .intake import IntakeChannel
 from .projections import roster_audit_changes, status_event_audit_change
 from .revisions import RevisionActor, RevisionMetadata, RevisionRecord, RevisionSource
 from .roster import InclusiveDateRange, Meal, MealEnrollment, RosterSnapshot, canonical_meals
-from .status import MealStatus, StatusEvent, StatusHistory
+from .status import ALL_WEEKDAYS, MealStatus, StatusEvent, StatusHistory, period_has_weekday, weekday_suffix
 
 MEAL_STATUS_CHANGE_POLICY_VERSION = 2
 
@@ -23,6 +23,7 @@ def validate_meal_status_transition(
     targets: tuple[tuple[UUID, Meal], ...],
     status: MealStatus,
     periods: Mapping[Meal, InclusiveDateRange],
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS,
 ) -> None:
     """Reject repeated delivery/stops at each target's chosen effective start."""
     if status not in (MealStatus.DELIVERY, MealStatus.STOPPED):
@@ -34,7 +35,16 @@ def validate_meal_status_transition(
             continue
         history = histories.get((person_id, meal))
         current = history.status_on(starts_on) if history is not None else MealStatus.DELIVERY
-        if current is status:
+        if history is not None and any(event.weekdays != ALL_WEEKDAYS for event in history.events):
+            # A delivery change can end a recurring stop even on a normal delivery day.
+            active = [item for item in history.intervals if item.period.contains(starts_on)]
+            if status is MealStatus.DELIVERY and any(item.status is not status for item in active):
+                continue
+            if status is MealStatus.STOPPED and not set(weekdays).issubset(
+                {day for item in active if item.status is status for day in item.weekdays}
+            ):
+                continue
+        if current is status and weekdays == ALL_WEEKDAYS:
             duplicates.append(f"{roster.person(person_id).profile.name} · {meal.value} ({starts_on:%Y-%m-%d})")
     if duplicates:
         raise ValueError("\n".join(duplicates) + f"\n시작일에 이미 {status.value} 상태이므로 같은 상태를 다시 저장할 수 없습니다.")
@@ -64,6 +74,7 @@ def build_meal_status_revision(
     intake_channel: IntakeChannel | None = None,
     note: str = "",
     school_calendar=None,
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS,
 ) -> PreparedMealStatusRevision:
     """Apply one status/period to many meals, auto-enrolling delivery gaps."""
 
@@ -80,7 +91,7 @@ def build_meal_status_revision(
     if not isinstance(note, str):
         raise TypeError("비고는 문자열이어야 합니다.")
     periods = _resolve_periods(
-        current_roster, selected_meals, status, period, periods_by_meal
+        current_roster, selected_meals, status, period, periods_by_meal, weekdays
     )
     if not isinstance(actor, RevisionActor):
         raise TypeError("actor는 RevisionActor여야 합니다.")
@@ -154,7 +165,8 @@ def build_meal_status_revision(
             status=status,
             period=periods[meal],
             recorded_at=recorded_at,
-            source_text=f"{meal.value} {status.value} · {_period_text(periods[meal])}",
+            weekdays=weekdays,
+            source_text=f"{meal.value} {status.value} · {_period_text(periods[meal])}{weekday_suffix(weekdays)}",
         )
         for meal in selected_meals
     )
@@ -231,6 +243,7 @@ def build_batch_meal_status_revision(
     intake_channel: IntakeChannel | None = None,
     note: str = "",
     school_calendar=None,
+    weekdays: tuple[int, ...] = ALL_WEEKDAYS,
 ) -> PreparedBatchMealStatusRevision:
     """Validate every target and prepare one atomic revision for the whole batch."""
     if not isinstance(current_roster, RosterSnapshot):
@@ -271,7 +284,7 @@ def build_batch_meal_status_revision(
         tuple(dict.fromkeys(meal for _person_id, meal in targets))
     )
     periods = _resolve_periods(
-        current_roster, all_selected_meals, status, period, periods_by_meal
+        current_roster, all_selected_meals, status, period, periods_by_meal, weekdays
     )
     enrollments = current_roster.enrollments
     events: list[StatusEvent] = []
@@ -307,7 +320,8 @@ def build_batch_meal_status_revision(
                 status=status,
                 period=periods[meal],
                 recorded_at=recorded_at,
-                source_text=f"{meal.value} {status.value} · {_period_text(periods[meal])}",
+                weekdays=weekdays,
+                source_text=f"{meal.value} {status.value} · {_period_text(periods[meal])}{weekday_suffix(weekdays)}",
             )
             for meal in selected_meals
         )
@@ -388,6 +402,7 @@ def _resolve_periods(
     status: MealStatus,
     common_period: InclusiveDateRange,
     periods_by_meal: Mapping[Meal, InclusiveDateRange] | None,
+    weekdays: tuple[int, ...],
 ) -> dict[Meal, InclusiveDateRange]:
     if periods_by_meal is None:
         if not isinstance(common_period, InclusiveDateRange):
@@ -404,6 +419,12 @@ def _resolve_periods(
             raise ValueError(f"{meal.value} 배송 상태 변경에는 시작일이 필요합니다.")
         if status is MealStatus.PAUSED and selected_period.ends_on is None:
             raise ValueError(f"{meal.value} 일시중지는 종료일이 필요합니다.")
+        if weekdays != ALL_WEEKDAYS:
+            if status is MealStatus.DELIVERY:
+                raise ValueError("요일 선택은 중지와 일시중지에서 사용할 수 있습니다.")
+            if not period_has_weekday(selected_period, weekdays):
+                raise ValueError(f"{meal.value} 기간 안에 선택한 요일이 없습니다. 기간이나 요일을 바꿔주세요.")
+            continue
         validate_actual_delivery_date(
             roster.delivery_defaults,
             meal,

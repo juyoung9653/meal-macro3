@@ -15,6 +15,7 @@ from src.domain.delivery_routing import routing_state_from_snapshot
 from src.domain.projections import roster_from_historical_snapshot
 from src.domain.revisions import HistoricalSnapshot
 from src.domain.roster import Meal
+from src.domain.meal_status_projection import delivery_status_on
 from src.services.sqlite_delivery_report_service import prepare_physical_delivery_data
 from src.services.delivery_households import require_delivery_household
 from src.services.document_column_mappings import substitute_default_mapping, effective_mapping
@@ -195,12 +196,11 @@ def prepare_delivery_substitute_data(
         for column in columns:
             if column.key.startswith("status:"):
                 status_meal = Meal[column.key.split(":", 1)[1].upper()]
-                values[column.key] = (
-                    resolve_status_history(person.person_id, status_meal,
-                        status_events_from_historical_snapshot(snapshot, person_id=person.person_id, meal=status_meal),
-                        same_month_pause=pause_conversion_from_snapshot(snapshot).same_month).status_on(day).value
-                    if status_meal in roster.meals_for(person.person_id, on=day) else "-"
-                )
+                history = resolve_status_history(person.person_id, status_meal,
+                    status_events_from_historical_snapshot(snapshot, person_id=person.person_id, meal=status_meal),
+                    same_month_pause=pause_conversion_from_snapshot(snapshot).same_month)
+                values[column.key] = (delivery_status_on(roster, history, person.person_id, status_meal, day).value
+                                      if status_meal in roster.meals_for(person.person_id, on=day) else "-")
         sort_keys.setdefault((person.person_id, driver_key), (driver or "미지정", sequence_sort_key(values["sequence"]), values["name"], str(person.person_id)))
         if setting is not None:
             # Resolve all outputs against the unmodified source, never against

@@ -41,7 +41,7 @@ from src.domain.service_adjustments import (
     service_adjustment_schedule_from_snapshot,
     service_adjustment_schedule_state,
 )
-from src.domain.status import StatusEvent, StatusHistory, resolve_status_history
+from src.domain.status import MealStatus, StatusEvent, StatusHistory, resolve_status_history
 from src.services.delivery_report_remarks import build_additional_remarks, report_remark_columns
 from src.domain.daily_report_choices import ReportRemarkOptions
 from src.services.delivery_service import (
@@ -292,6 +292,12 @@ def _prepare_delivery_data(
                     if counted_form:
                         exclusions["delivery_day_closed"] += 1
                     continue
+                if meal is Meal.BREAKFAST and candidate_delivery != service_on:
+                    delivery_status = history.status_on(candidate_delivery)
+                    if delivery_status is not MealStatus.DELIVERY:
+                        if counted_form and period_start <= service_on <= normal_evaluation_end:
+                            exclusions[delivery_status.value] += 1
+                        continue
                 try:
                     available = regular_service_available(
                         roster,

@@ -260,6 +260,7 @@ def status_event_state(event: StatusEvent) -> Mapping[str, JsonValue]:
         "ends_on": _date_text(event.period.ends_on),
         "recorded_at": event.recorded_at.isoformat(),
         "source_text": event.source_text,
+        **({"weekdays": list(event.weekdays)} if len(event.weekdays) < 7 else {}),
     }
 
 
@@ -275,6 +276,7 @@ def status_event_from_state(event_id: UUID, state: Mapping[str, JsonValue]) -> S
             "ends_on",
             "recorded_at",
             "source_text",
+            *({"weekdays"} if "weekdays" in state else ()),
         },
         STATUS_EVENT_KIND,
     )
@@ -290,6 +292,7 @@ def status_event_from_state(event_id: UUID, state: Mapping[str, JsonValue]) -> S
         ),
         recorded_at=_datetime_value(state["recorded_at"], "기록 시각"),
         source_text=_optional_text_value(state["source_text"], "원문 사건"),
+        weekdays=tuple(state.get("weekdays", range(7))),
     )
     _require_canonical(state, status_event_state(event), STATUS_EVENT_KIND)
     return event

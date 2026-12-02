@@ -22,25 +22,27 @@ def to_bool(val) -> bool:
     return bool(val)
 
 
-def get_week_ranges(year: int, month: int) -> list[tuple[int, date, date]]:
-    """해당 월을 월(요일)~일(요일) 주차 단위로 분할.
+def get_week_ranges(year: int, month: int, *, sunday_start: bool = False) -> list[tuple[int, date, date]]:
+    """선택한 주 시작 요일로 해당 월을 분할.
 
     6주가 되는 달은 확인서의 5주 형식에 맞게 보정한다.
     토요일 시작 → 마지막 2주 병합, 일요일 시작 → 처음 2주 병합.
     """
     last_day = _cal.monthrange(year, month)[1]
-    first_wday = date(year, month, 1).weekday()
+    first_weekday = SUN if sunday_start else MON
+    last_weekday = (first_weekday + 6) % 7
+    first_wday = (date(year, month, 1).weekday() - first_weekday) % 7
     weeks = []
     week_start = None
 
     for day in range(1, last_day + 1):
         d = date(year, month, day)
-        if d.weekday() == MON:
+        if d.weekday() == first_weekday:
             week_start = d
         if week_start is None:
             week_start = date(year, month, 1)
 
-        if d.weekday() == SUN or day == last_day:
+        if d.weekday() == last_weekday or day == last_day:
             weeks.append((len(weeks) + 1, week_start, d))
             week_start = None
 

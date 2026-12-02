@@ -19,7 +19,7 @@ from src.domain.revisions import (
 from src.domain.profile_edits import build_person_profile_revision
 from src.domain.projections import roster_audit_changes, roster_from_historical_snapshot
 from src.domain.custom_field_edits import (
-    build_custom_field_create_revision, build_custom_field_delete_revision)
+    build_custom_field_create_revision, build_custom_field_delete_revision, build_custom_field_rename_revision)
 from src.storage.database_session import DatabaseSession
 from src.storage.encrypted_database import RevisionConflictError
 
@@ -65,6 +65,11 @@ def test_custom_fields_create_edit_delete_reopen_and_stale_delete_is_atomic(tmp_
         unchanged = session.database.current_roster()
         assert unchanged.revision_id == values_revision
         assert {p.person_id: p.profile.custom_values[field_id] for p in unchanged.persons} == expected_values
+        renamed = build_custom_field_rename_revision(current, field_id, "식수 메모", **metadata())
+        session.append_revision(renamed.record)
+        current = session.database.current_roster()
+        assert current.custom_fields[0].name == "식수 메모"
+        assert {p.person_id: p.profile.custom_values[field_id] for p in current.persons} == expected_values
         deleted = build_custom_field_delete_revision(current, field_id, **metadata())
         session.append_revision(deleted.record)
         deletion_revision = deleted.snapshot.revision_id

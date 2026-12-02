@@ -5,10 +5,20 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
-from .roster import HouseholdDeliverySetting, Meal
+from .roster import HouseholdDeliverySetting, Meal, Person, RosterSnapshot
 
 
 _WEEKDAY_LABELS = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def physical_delivery_on(roster: RosterSnapshot, person: Person, meal: Meal, service_on: date) -> date:
+    """Choose the configured delivery date for one person's meal."""
+    setting = next((item for item in roster.delivery_settings_for(person.person_id, on=service_on)
+                    if item.meal is meal), None)
+    mapping = setting.delivery_weekdays if setting is not None else None
+    if mapping is None:
+        mapping = next(item.delivery_weekdays for item in roster.delivery_defaults if item.meal is meal)
+    return service_on - timedelta(days=(service_on.weekday() - mapping[service_on.weekday()]) % 7)
 
 
 def actual_delivery_weekdays(

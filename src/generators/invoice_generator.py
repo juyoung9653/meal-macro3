@@ -396,8 +396,14 @@ def make_invoice_publication(
             )
 
         # ── 시트 분할 계획에 따라 각 시트 채우기 ──
+        def address_order(person):
+            source = person.roster.extra
+            return (str(source.get("관할동") or source.get("동") or "").strip(),
+                    str(source.get("도로명주소") or source.get("주소") or "").strip(),
+                    str(source.get("상세주소") or "").strip())
+
         sheet_plan, rename_prefix = _get_sheet_plan(
-            meal_type, batch.is_vacation_month, batch.deliveries, wb.sheetnames
+            meal_type, batch.is_vacation_month, tuple(sorted(batch.deliveries, key=address_order)), wb.sheetnames
         )
         total_count = 0
         for sheet_name, people, included_meals in sheet_plan:

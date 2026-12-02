@@ -133,11 +133,11 @@ def test_multiple_weeks_count_each_day_without_future_enrollments():
     assert result.shipments[0].delivery_on == date(2026, 11, 3)
 
 
-def test_delivery_form_filter_includes_paused_recipients():
+def test_delivery_form_filter_excludes_paused_recipients():
     original, _, _ = source(forms={0: "BOX", 1: "일반"},
         statuses=((0, Meal.DINNER, MealStatus.PAUSED, MONDAY, MONDAY + timedelta(days=1)),))
     result = prepare_happy_report_data(original, MONDAY, MONDAY, (Meal.DINNER,),
                                       delivery_forms=("BOX",))
-    assert result.reports[0].dinner_on == MONDAY
-    assert result.reports[0].dinner_total == 1
-    assert len(result.shipments) == 1
+    assert result.reports[0].dinner_on is None
+    assert result.reports[0].dinner_total == 0
+    assert result.shipments == ()

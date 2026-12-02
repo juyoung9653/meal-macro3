@@ -15,7 +15,11 @@ class InvoiceSettings:
     school_history_column: str = "평일중식중지=>초1-2,고3"
     lunchbox_history_column: str = "비고"
 
+    sunday_week_start: bool = False
+
     def __post_init__(self):
+        if type(self.sunday_week_start) is not bool:
+            raise ValueError("청구 주 시작 요일을 확인해주세요.")
         if type(self.include_next_month) is not bool:
             raise TypeError("다음 달 식수 포함 여부는 참/거짓이어야 합니다.")
         if not all(isinstance(value, str) for value in (self.school_history_column, self.lunchbox_history_column)):

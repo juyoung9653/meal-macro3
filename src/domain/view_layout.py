@@ -45,7 +45,7 @@ def validate_view_layout(value):
         raise ValueError("선택한 시트가 목록에 없습니다.")
     aliases = value.get("aliases", {})
     if not isinstance(aliases, dict) or not all(
-        isinstance(k, str) and not k.startswith("custom:") and isinstance(v, str)
+        isinstance(k, str) and isinstance(v, str)
         and v.strip() and len(v) <= 40 for k, v in aliases.items()
     ):
         raise ValueError("칼럼 표시 이름이 올바르지 않습니다.")

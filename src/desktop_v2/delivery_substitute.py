@@ -11,14 +11,14 @@ from .document_navigation import DOCUMENT_BACK
 from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtGui import QDrag, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QLabel, QTreeWidget, QTreeWidgetItem, QHeaderView, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from src.domain.delivery_substitute import PreparedSubstituteData, SubstituteOptions, DELIVERY_SOURCES
 from .document_meal import DocumentMealSelection
 from .theme import application_stylesheet, register_application_fonts
-from .substitute_preferences import preferences
+from .substitute_preferences import preferences, sheets_by_jurisdiction
 
 
 def _alignment_icon(axis, value):
@@ -147,6 +147,8 @@ class DeliverySubstituteDialog(QDialog):
         for key, (label, households, people) in counts.items():
             self.driver.addItem(f"{label} · {len(households)}가구 · {people}명", key)
         form.addRow("배송담당", self.driver)
+        self.sheets_by_jurisdiction = QCheckBox("선택한 기사의 관할동별로 시트 나누기")
+        form.addRow("", self.sheets_by_jurisdiction)
         paper = QHBoxLayout()
         self.orientation = QComboBox()
         for label, value in (("세로", "portrait"), ("가로", "landscape")):
@@ -222,6 +224,7 @@ class DeliverySubstituteDialog(QDialog):
         are deliberately absent. Injected dialogs need not implement this hook.
         """
         self._preferences, self._preferences_key = preferences(database_id, settings)
+        self.sheets_by_jurisdiction.setChecked(sheets_by_jurisdiction(self._preferences, self._preferences_key))
         raw = self._preferences.value(self._preferences_key)
         if not isinstance(raw, str):
             return
@@ -281,6 +284,8 @@ class DeliverySubstituteDialog(QDialog):
             saved.pop("template_mapping", None)
             saved.pop("template_fallbacks", None)
             saved.pop("template_rows", None)
+            saved.pop("sheets_by_jurisdiction", None)
+            self._preferences.setValue(self._preferences_key + "/sheets_by_jurisdiction", options.sheets_by_jurisdiction)
             saved.pop("driver_key")
             saved.pop("column_labels", None)
             saved.pop("fallbacks", None)
@@ -402,6 +407,7 @@ class DeliverySubstituteDialog(QDialog):
         if self._placeholder_panel is not None:
             return SubstituteOptions(self.driver.currentData() or "", self._data.default_columns or (self._data.columns[0].key,),
                 fallbacks={}, column_labels={column.key: column.label for column in self._data.columns},
+                sheets_by_jurisdiction=self.sheets_by_jurisdiction.isChecked(),
                 template_mapping=self._placeholder_panel.mapping(), template_rows=self._placeholder_panel.rows(),
                 template_fallbacks=self._placeholder_panel.fallbacks())
         return SubstituteOptions(self.driver.currentData() or "",
@@ -409,6 +415,7 @@ class DeliverySubstituteDialog(QDialog):
             self.orientation.currentData(), self.split.currentData(), self.group_limit.value(),
             fallbacks={key: value for key, value in self._fallback_values().items() if key in self._selected_keys()},
             column_labels={column.key: column.label for column in self._data.columns},
+            sheets_by_jurisdiction=self.sheets_by_jurisdiction.isChecked(),
             horizontal_alignments={key: value for key, value in self._alignment_values("horizontal").items() if key in self._selected_keys()},
             vertical_alignments={key: value for key, value in self._alignment_values("vertical").items() if key in self._selected_keys()})
 

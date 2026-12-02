@@ -248,8 +248,8 @@ def test_happy_list_ignores_pauses_delivery_dates_and_school_calendar(main):
     assert lunch_schedule_exclusion_lines(data.calculation_manifest) == ()
     from src.services.happy_delivery_report import prepare_happy_report_data
     daily = prepare_happy_report_data(snapshot, date(2026,8,30), date(2026,8,30), (main, Meal.BREAKFAST))
-    assert daily.reports[0].breakfast_total == 3
-    assert getattr(daily.reports[0], 'dinner_total' if main is Meal.DINNER else 'lunch_total') == 2
+    assert daily.reports[0].breakfast_total == 2
+    assert getattr(daily.reports[0], 'dinner_total' if main is Meal.DINNER else 'lunch_total') == 1
     assert lunch_schedule_exclusion_lines(daily.calculation_manifest) == ()
     output = build_substitute_workbook(data, options(data), template_path=TEMPLATE)
     output_rows = {output.active.cell(row,2).value: row for row in range(3,6)}

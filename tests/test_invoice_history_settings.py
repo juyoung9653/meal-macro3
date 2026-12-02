@@ -85,7 +85,7 @@ def test_invoice_settings_reopen_noop_and_historical_source(tmp_path):
     from tests.test_delivery_routing import initialize
     source, _ = _snapshot()
     path = tmp_path / "settings.sqlite3"
-    selected = InvoiceSettings(False, "비고", "")
+    selected = InvoiceSettings(False, "비고", "", sunday_week_start=True)
     with DatabaseSession.create(path, "password") as session:
         initialize(session, roster_from_historical_snapshot(source))
         old = session.database.snapshot(source.revision_id)
@@ -93,7 +93,21 @@ def test_invoice_settings_reopen_noop_and_historical_source(tmp_path):
         session.append_revision(record)
         current = session.database.snapshot(record.metadata.revision_id)
         assert invoice_settings_from_snapshot(current) == selected
+        assert not invoice_settings_from_snapshot(old).sunday_week_start
         assert invoice_settings_from_snapshot(old).include_next_month
         assert build_invoice_settings_revision(current, selected, actor=RevisionActor("test", "sid"), recorded_at=datetime.now(UTC), revision_id=uuid4()) is None
     with DatabaseSession.open(path, "password") as session:
         assert invoice_settings_from_snapshot(session.database.snapshot(record.metadata.revision_id)) == selected
+
+
+def test_sunday_week_setting_changes_weekly_facts_but_preserves_month_charge():
+    from src.domain.invoice_settings import INVOICE_SETTINGS_ID, INVOICE_SETTINGS_KIND
+    source, _ = _snapshot()
+    revised = HistoricalSnapshot(uuid4(), {**source.entities,
+        EntityRef(INVOICE_SETTINGS_KIND, INVOICE_SETTINGS_ID): {"sunday_week_start": True}})
+    start, end = date(2026, 10, 1), date(2026, 10, 31)
+    old, new = (prepare_monthly_document_data(state, start, end, (Meal.BREAKFAST, Meal.DINNER))
+                for state in (source, revised))
+    assert new.billing == old.billing and new.entitlements == old.entitlements
+    assert old.batch.deliveries[0].weekly[0].end_date == date(2026, 10, 4)
+    assert new.batch.deliveries[0].weekly[0].end_date == date(2026, 10, 3)

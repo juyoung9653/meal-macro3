@@ -112,11 +112,15 @@ def test_reordered_header_context_targets_visual_column(app, roster, tmp_path, m
 
 def test_builtin_alias_and_hidden_labels_persist_per_database(app, roster, tmp_path):
     path = tmp_path / "columns.ini"
+    roster = replace(roster, custom_fields=(CustomFieldDefinition(uuid4(), "추가 정보", CustomFieldType.TEXT, 0),))
     first = RosterWindow(
         roster,
         column_settings=QSettings(str(path), QSettings.Format.IniFormat),
         view_settings_scope="db-a",
     )
+    custom_key = "custom:" + str(roster.custom_fields[0].definition_id)
+    assert first._rename_column(custom_key, "사용자 표시 이름")
+    assert first.export_view_layout()["aliases"][custom_key] == "사용자 표시 이름"
     assert first._rename_column("name", "아동명")
     assert first._rename_column("school", "재학 학교")
     assert not first._rename_column("name", "아동명")

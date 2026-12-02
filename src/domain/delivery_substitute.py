@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
 from uuid import UUID
@@ -64,6 +64,8 @@ class SubstituteOptions:
     template_fallbacks: Mapping[str, str] = field(default_factory=dict)
     template_rows: tuple[int, int] | None = None
 
+    sheets_by_jurisdiction: bool = False
+
     def __post_init__(self):
         if self.template_rows is not None:
             if (len(self.template_rows) != 2 or any(type(row) is not int for row in self.template_rows)
@@ -115,6 +117,7 @@ class SubstituteOptions:
                 "template_mapping": dict(self.template_mapping),
                 "template_fallbacks": dict(self.template_fallbacks),
                 "template_rows": self.template_rows,
+                "sheets_by_jurisdiction": self.sheets_by_jurisdiction,
                 **({"fallbacks": dict(self.fallbacks), "column_labels": dict(self.column_labels)}
                    if self.fallbacks is not None else {})}
 
@@ -151,6 +154,19 @@ class PreparedSubstituteData:
         object.__setattr__(self, "columns", tuple(self.columns))
         object.__setattr__(self, "default_columns", tuple(self.default_columns))
         object.__setattr__(self, "calculation_manifest", freeze_json_object(self.calculation_manifest))
+
+    def sheet_groups(self, options):
+        rows = self.selected_rows(options)
+        if not options.sheets_by_jurisdiction:
+            return {None: rows}
+        groups = {}
+        for number, row in enumerate(rows, 1):
+            region = row.grouping_jurisdiction
+            if region is None:
+                region = row.values.get("jurisdiction", "")
+            numbered = replace(row, values={**row.values, "row_number": str(number)})
+            groups.setdefault(region.strip() or "관할동 미지정", []).append(numbered)
+        return groups
 
     def selected_rows(self, options: SubstituteOptions) -> tuple[SubstituteRow, ...]:
         known = {column.key for column in self.columns}

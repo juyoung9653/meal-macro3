@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
+
+from src.domain.delivery_dates import physical_delivery_on
 
 from src.domain.roster import Meal, Person, RosterSnapshot, standard_delivery_defaults
 from src.domain.school_calendar import SchoolLunchCalendar
@@ -20,14 +22,6 @@ def default_delivery_weekdays(meal: Meal, roster: RosterSnapshot | None = None) 
     if roster is not None:
         return next(item.delivery_weekdays for item in roster.delivery_defaults if item.meal is meal)
     return (0, 1, 2, 3, 4, 4, 4) if meal is Meal.BREAKFAST else tuple(range(7))
-
-
-def physical_delivery_on(roster: RosterSnapshot, person: Person, meal: Meal, service_on: date) -> date:
-    """Choose the latest configured weekday at or before the meal's service date."""
-    setting = next((item for item in roster.delivery_settings_for(person.person_id, on=service_on) if item.meal is meal), None)
-    mapping = setting.delivery_weekdays if setting and setting.delivery_weekdays is not None else default_delivery_weekdays(meal, roster)
-    delivery_weekday = mapping[service_on.weekday()]
-    return service_on - timedelta(days=(service_on.weekday() - delivery_weekday) % 7)
 
 
 def regular_service_available(

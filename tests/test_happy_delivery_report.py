@@ -108,7 +108,7 @@ def test_breakfast_counts_people_for_bundled_and_split_deliveries(delivery_weekd
         assert report.breakfast_total == 2
         assert [row.breakfast for row in report.rows] == [1, 1]
         assert sum(s.entitlement_count for s in result.shipments) == 2
-        assert result.calculation_manifest["happy_report_contract_version"] == 5
+        assert result.calculation_manifest["happy_report_contract_version"] == 6
         assert result.calculation_manifest["breakfast_quantity_basis"] == "one_per_enrolled_recipient"
 
 

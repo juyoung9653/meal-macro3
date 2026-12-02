@@ -291,6 +291,7 @@ def _validate_shared_status(current, before, after, after_entities, person_id, m
     if key not in shared_columns_from_state(setting) or (person_id, key) in exceptions:
         return
     grouped = []
+    recurring = False
     days = {date.min}
     conversion = pause_conversion_from_snapshot(current)
     for states in (current.entities, after_entities):
@@ -301,6 +302,7 @@ def _validate_shared_status(current, before, after, after_entities, person_id, m
             event = status_event_from_state(ref.entity_id, state)
             if event.meal is meal:
                 events.setdefault(event.person_id, []).append(event)
+                recurring |= len(event.weekdays) < 7
                 _add_boundaries(days, event.period)
         grouped.append({
             pid: resolve_status_history(pid, meal, tuple(items), same_month_pause=conversion.same_month)
@@ -317,6 +319,10 @@ def _validate_shared_status(current, before, after, after_entities, person_id, m
         history = histories.get(pid)
         return history.status_on(day) if history is not None else MealStatus.DELIVERY
 
+    if recurring:
+        # A difference may first occur on any weekday following an event boundary.
+        days = {date.fromordinal(day.toordinal() + offset) for day in days for offset in range(7)
+                if day.toordinal() + offset <= date.max.toordinal()}
     for day in sorted(days):
         changed = value(after, grouped[1], person_id, day)
         if changed == value(before, grouped[0], person_id, day):

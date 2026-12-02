@@ -46,7 +46,7 @@ def plan_meal_history_cleanup(snapshot, revisions):
         same_day = defaultdict(list)
         for event in events:
             if event.status in (MealStatus.STOPPED, MealStatus.DELIVERY) and event.period.starts_on:
-                same_day[event.status, event.period.starts_on].append(event)
+                same_day[event.status, event.period.starts_on, event.weekdays].append(event)
         for duplicates in same_day.values():
             latest = max(duplicates, key=lambda event: (event.recorded_at, positions.get(event.event_id, (-1, -1))))
             for event in duplicates:
@@ -57,7 +57,7 @@ def plan_meal_history_cleanup(snapshot, revisions):
                                positions.get(event.event_id, (-1, -1))))
         previous = None
         for event in ordered:
-            if (previous is not None and event.status is previous.status
+            if (previous is not None and event.status is previous.status and event.weekdays == previous.weekdays
                     and event.status in (MealStatus.STOPPED, MealStatus.DELIVERY)
                     and previous.period.starts_on is not None and event.period.starts_on is not None
                     and previous.period.starts_on < event.period.starts_on

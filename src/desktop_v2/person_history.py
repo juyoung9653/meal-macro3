@@ -273,16 +273,17 @@ class PersonHistoryDialog(QDialog):
         note = QLabel("저장된 상태 변경을 날짜별로 정리한 기간입니다. 가입기간 안에서 별도 변경이 없는 날짜는 기본 배송 상태를 따릅니다.")
         note.setWordWrap(True)
         layout.addWidget(note)
+        from src.domain.status import weekday_suffix
         intervals = tuple(reversed(history.intervals)) if history is not None else ()
         layout.addWidget(QLabel(f"{len(intervals)}개 기간" if intervals else "기록된 상태 변경이 없습니다."))
         view = QTableView()
         view.setObjectName(f"historyPeriods_{meal.name}")
-        rows = tuple((_period_text(interval.period), interval.status.value) for interval in intervals)
+        rows = tuple((_period_text(interval.period) + weekday_suffix(interval.weekdays), interval.status.value) for interval in intervals)
         model = HistoryRowsModel(("기간", "상태"), rows, view)
         events = {event.event_id: event for event in history.events} if history is not None else {}
         detail_rows = []
         for interval in intervals:
-            lines = [f"기간: {_period_text(interval.period)}", f"상태: {interval.status.value}", "", "관련 변경 기록"]
+            lines = [f"기간: {_period_text(interval.period)}{weekday_suffix(interval.weekdays)}", f"상태: {interval.status.value}", "", "관련 변경 기록"]
             for event_id in interval.source_event_ids:
                 event = events[event_id]
                 stamp = event.recorded_at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")

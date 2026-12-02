@@ -40,6 +40,41 @@ def test_default_form_ends_on_last_person_and_numbers_each_person(tmp_path, size
     assert Path(TEMPLATE).read_bytes() == before
 
 
+def test_split_sheets_keep_only_the_selected_drivers_region_rows(tmp_path):
+    snapshot, _ = source(sizes=(1, 1, 1))
+    data = prepare_delivery_substitute_data(snapshot, DAY, Meal.BREAKFAST)
+    data = replace(data, rows=(*data.rows, replace(data.rows[0], driver_key="other")))
+    chosen = options(data, sheets_by_jurisdiction=True)
+    output = tmp_path / "regions.xlsx"
+    built = build_substitute_workbook(data, chosen, template_path=TEMPLATE)
+    built.save(output)
+    built.close()
+    book = openpyxl.load_workbook(output)
+    try:
+        assert book.sheetnames == ["가동", "나동"]
+        assert book["가동"].max_row == 4 and book["나동"].max_row == 3
+        assert book["나동"]["A3"].value == 3
+        assert "$H$4" in book["가동"].print_area
+    finally:
+        book.close()
+
+
+def test_legacy_region_sheets_keep_driver_serial_numbers_and_print_area(monkeypatch):
+    from src.generators import substitute_generator
+    monkeypatch.setattr(substitute_generator, "apply_excel_metrics", lambda *args, **kwargs: None)
+    snapshot, _ = source(sizes=(1, 1, 1))
+    data = prepare_delivery_substitute_data(snapshot, DAY, Meal.BREAKFAST)
+    selected = replace(options(data), columns=("row_number", "name"), sheets_by_jurisdiction=True)
+    book = build_substitute_workbook(data, selected)
+    try:
+        assert book.sheetnames == ["가동", "나동"]
+        assert [book["가동"][key].value for key in ("A3", "A4")] == [1, 2]
+        assert book["나동"]["A3"].value == 3
+        assert book["가동"].print_area and book["나동"].print_area
+    finally:
+        book.close()
+
+
 def test_footer_formula_merges_and_blank_member_fields_are_preserved(tmp_path):
     path = tmp_path / "template.xlsx"
     wb = openpyxl.Workbook()

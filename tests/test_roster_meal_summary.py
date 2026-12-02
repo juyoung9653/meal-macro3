@@ -143,7 +143,7 @@ def test_meal_summary_uses_school_calendar_only_for_lunch_status(app):
     assert model.meal_status_counts()[Meal.BREAKFAST]["배송"] == 0
     model.set_context(DAY + timedelta(days=1), Meal.LUNCH)
     assert model.meal_status_counts()[Meal.DINNER]["배송"] == 1
-    assert model.meal_status_counts()[Meal.BREAKFAST]["배송"] == 1
+    assert model.meal_status_counts()[Meal.BREAKFAST]["일시중지"] == 1
 
 
 def test_meal_summary_sidebar_shows_all_meals_and_driver_filter_matches_any_meal(app):
@@ -191,6 +191,21 @@ def test_meal_summary_sidebar_shows_all_meals_and_driver_filter_matches_any_meal
     assert window._meal_summary_widgets[Meal.DINNER].isHidden()
     assert window._count_metric.geometry().bottom() < window.height()
     window.close()
+
+
+def test_sidebar_monthly_stop_option_refreshes_and_separates_counts(app):
+    from src.desktop_v2.stopped_highlight import StoppedHighlightPreference
+    window = RosterWindow(_roster(), _histories())
+    try:
+        window._set_day(DAY)
+        window._stopped_highlight = StoppedHighlightPreference(show_month_stops=True)
+        window._refresh_meal_summary()
+        dinner = window._meal_summary_widgets[Meal.DINNER]
+        assert "당월 중지 1명" in dinner.text() and "첫째" in dinner.toolTip()
+        window._set_day(DAY + timedelta(days=14))
+        assert "당월 중지 0명" in dinner.text()
+    finally:
+        window.close()
 
 
 def test_sidebar_only_shows_default_delivery_days_without_changing_columns(app):

@@ -97,7 +97,7 @@ def test_entire_file_ignores_roster_filters_keeps_deleted_names_and_newest_first
         assert [row[1] for row in dialog.model.rows] == ["합성 나래", "합성 이전 대상자", "합성 가람"]
         assert dialog.model.rows[0][0] == date(2026, 10, 3)
         assert dialog.model.headings == (
-            "접수일", "성명", "핸드폰", "식종", "채널", "내용", "변경자", "변경번호", "기록 시각(KST)",
+            "접수일", "성명", "핸드폰", "식종", "채널", "내용", "변경자", "변경번호", "배송담당", "기록 시각(KST)",
         )
         assert all("UUID" not in heading and "ID" not in heading for heading in dialog.model.headings)
         assert database.calls == ["current_roster", "snapshot", "revision"]
@@ -113,7 +113,7 @@ def test_entire_file_ignores_roster_filters_keeps_deleted_names_and_newest_first
 
 
 @pytest.mark.parametrize("query,expected_name", (
-    ("가람", "합성 가람"), ("중식", "합성 가람"), ("메일", "합성 나래"),
+    ("기사A", "합성 가람"), ("가람", "합성 가람"), ("중식", "합성 가람"), ("메일", "합성 나래"),
     ("과거 대상자", "합성 이전 대상자"), ("끝까지 보이는 내용", "합성 나래"),
 ))
 def test_searches_name_meal_channel_full_content_and_clear_restores_all(app, query, expected_name):
@@ -286,7 +286,7 @@ def test_header_filters_sort_and_export_preserve_full_values(app, tmp_path):
             assert sheet["G2"].value == "합성 담당자"
             assert sheet["H2"].value == rows[0][7]
             assert sheet["A2"].number_format == "yyyy-mm-dd"
-            assert sheet.auto_filter.ref == "A1:H2"
+            assert sheet.auto_filter.ref == "A1:I2"
         finally:
             saved.close()
         dialog._set_column_values("channel", frozenset())
@@ -358,7 +358,7 @@ def test_revision_sort_uses_numeric_suffix_and_header_picker_applies(app):
     try:
         rows = list(dialog.model.rows)
         dialog.model.beginResetModel()
-        dialog.model.rows = tuple((*row[:7], code, row[8]) for row, code in zip(rows, ("20261004-10", "20261004-2", "20261004-1")))
+        dialog.model.rows = tuple((*row[:7], code, *row[8:]) for row, code in zip(rows, ("20261004-10", "20261004-2", "20261004-1")))
         dialog.model.endResetModel()
         dialog._cycle_sort(7)
         assert [row[7] for row in dialog.export_rows()] == ["20261004-1", "20261004-2", "20261004-10"]

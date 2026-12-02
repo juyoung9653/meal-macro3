@@ -157,6 +157,7 @@ def prepare_monthly_document_data(
         provider,
         routing=routing_state_from_snapshot(snapshot),
         delivery_dates=delivery_dates if policy.include_next_month else None,
+        sunday_week_start=policy.sunday_week_start,
         history_notes=invoice_history_notes(snapshot, revisions, period_start, period_end, selected_meals),
     )
     global_note = global_unit_price_note(
@@ -185,6 +186,7 @@ def prepare_monthly_document_data(
             "source_revision_id": str(snapshot.revision_id),
             "period_basis": "physical_delivery_day" if policy.include_next_month else "service_day",
             "include_next_month": policy.include_next_month,
+            "week_starts_on": "sunday" if policy.sunday_week_start else "monday",
             "physical_delivery": physical.calculation_manifest,
             "selected_meals": tuple(meal.value for meal in selected_meals),
             "recurring_service_policy": {
@@ -233,6 +235,7 @@ def _monthly_batch(
     routing: RoutingState,
     delivery_dates: Mapping[tuple[UUID, Meal, date], date] | None = None,
     history_notes: Mapping[UUID, str] | None = None,
+    sunday_week_start: bool = False,
 ) -> MonthlyDeliveryBatch:
     by_person: defaultdict[UUID, list[MealEntitlement]] = defaultdict(list)
     for entitlement in entitlements:
@@ -269,6 +272,7 @@ def _monthly_batch(
                     period_start.month,
                     person_entitlements,
                     delivery_dates=delivery_dates,
+                    sunday_week_start=sunday_week_start,
                 ),
                 billing_amount=summary.total_amount,
                 billing_amounts={meal: summary.amount_for(meal) for meal in Meal},
@@ -368,9 +372,10 @@ def _weekly_deliveries(
     entitlements: tuple[MealEntitlement, ...],
     *,
     delivery_dates: Mapping[tuple[UUID, Meal, date], date] | None = None,
+    sunday_week_start: bool = False,
 ) -> tuple[WeeklyDelivery, ...]:
     result = []
-    for week, starts_on, ends_on in get_week_ranges(year, month):
+    for week, starts_on, ends_on in get_week_ranges(year, month, sunday_start=sunday_week_start):
         counts = Counter(
             item.meal
             for item in entitlements
@@ -387,6 +392,7 @@ def _weekly_deliveries(
                 counts[Meal.BREAKFAST],
                 counts[Meal.LUNCH],
                 counts[Meal.DINNER],
+                sunday_week_start=sunday_week_start,
             )
         )
     return tuple(result)

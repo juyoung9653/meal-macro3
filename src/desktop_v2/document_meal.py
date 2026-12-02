@@ -208,7 +208,7 @@ class DocumentMealDialog(QDialog):
             button.setChecked(meal in self._defaults)
             description = self._cards[meal].findChild(QLabel, "documentMealDescription")
             description.setText(
-                "선택일의 배송·일시중지 대상자를 1명씩 셉니다. 중지·미가입은 제외합니다."
+                "선택일에 배송 상태인 사람을 1명씩 셉니다. 일시중지·중지·미가입은 제외합니다."
                 if profile is DocumentTemplateProfile.HAPPY_LUNCHBOX else _MEAL_COPY[meal]
             )
         for form, button in self._buttons_by_form.items():

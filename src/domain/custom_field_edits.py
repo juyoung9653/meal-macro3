@@ -110,6 +110,23 @@ def build_custom_field_create_revision(
     )
 
 
+def build_custom_field_rename_revision(
+    current_roster: RosterSnapshot, definition_id: UUID, name: str, *,
+    actor: RevisionActor, recorded_at: datetime, effective_on: date, revision_id: UUID,
+) -> PreparedCustomFieldRevision:
+    _validate_common(current_roster, actor, recorded_at, effective_on, revision_id)
+    original = next((item for item in current_roster.custom_fields if item.definition_id == definition_id), None)
+    if original is None:
+        raise ValueError("선택한 사용자 칼럼을 찾을 수 없습니다. 창을 다시 열어 확인해주세요.")
+    normalized = _valid_name(name, current_roster, exclude=definition_id)
+    renamed = replace(original, name=normalized)
+    fields = tuple(renamed if field == original else field for field in current_roster.custom_fields)
+    snapshot = replace(current_roster, revision_id=revision_id, custom_fields=fields)
+    return _prepared(current_roster, snapshot, actor, recorded_at, effective_on, revision_id,
+                     "사용자 칼럼 이름 변경", {"custom_field_edit": {"action": "rename",
+                     "definition_id": str(definition_id), "name": normalized}}, renamed)
+
+
 def build_custom_field_delete_revision(
     current_roster: RosterSnapshot,
     definition_id: UUID,
@@ -184,13 +201,13 @@ def _without_value(person: Person, definition_id: UUID) -> Person:
     )
 
 
-def _valid_name(name: str, roster: RosterSnapshot) -> str:
+def _valid_name(name: str, roster: RosterSnapshot, *, exclude: UUID | None = None) -> str:
     if not isinstance(name, str):
         raise TypeError("사용자 정의 필드명은 문자열이어야 합니다.")
     value = " ".join(name.split())
     if not value:
         raise ValueError("사용자 정의 필드명은 비워둘 수 없습니다.")
-    used = {item.name.casefold() for item in roster.custom_fields}
+    used = {item.name.casefold() for item in roster.custom_fields if item.definition_id != exclude}
     if value.casefold() in used:
         raise ValueError("같은 이름의 사용자 정의 필드가 이미 있습니다.")
     if value.casefold() in {label.casefold() for label in CANONICAL_FIELD_LABELS}:

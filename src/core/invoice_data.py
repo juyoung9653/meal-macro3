@@ -25,6 +25,7 @@ class WeeklyDelivery:
     breakfast_count: int
     lunch_count: int
     dinner_count: int
+    sunday_week_start: bool = False
 
 
 @dataclass(frozen=True)

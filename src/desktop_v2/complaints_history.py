@@ -10,6 +10,7 @@ from uuid import UUID
 
 from src.domain.household_grouping import grouping_columns, grouping_options, PROFILE_COLUMNS
 from src.domain.delivery_routing import routing_state_from_snapshot
+from src.domain.roster import Meal
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt
 from PySide6.QtWidgets import (
@@ -40,7 +41,7 @@ class _Column:
 _COLUMNS = tuple(_Column(key, label) for key, label in (
     ("received", "접수일"), ("name", "성명"), ("meal", "식종"),
     ("channel", "채널"), ("content", "내용"), ("actor", "변경자"),
-    ("revision", "변경번호"), ("recorded", "기록 시각(KST)"),
+    ("revision", "변경번호"), ("driver", "배송담당"), ("recorded", "기록 시각(KST)"),
 ))
 
 
@@ -136,9 +137,19 @@ class ComplaintsHistoryDialog(QDialog):
             result = []
             for row in reversed(rows):
                 values = dict(zip(headings, row))
-                result.append((values["접수 시각(KST)"].date(), values["성명"], *criteria_values(values["사람 UUID"]), values["식종"],
+                received = values["접수 시각(KST)"].date()
+                person = people.get(values["사람 UUID"])
+                driver = ""
+                if person is not None:
+                    view = routing.resolve(roster, person.person_id, received)
+                    meals = (tuple(Meal(label) for label in values["식종"].split(", "))
+                             if values["식종"] else roster.meals_for(person.person_id, on=received))
+                    names = tuple(dict.fromkeys(view.drivers[meal] for meal in meals))
+                    driver = (names[0] if len(names) == 1 else
+                              " / ".join(f"{meal.value} {view.drivers[meal] or '미지정'}" for meal in meals))
+                result.append((received, values["성명"], *criteria_values(values["사람 UUID"]), values["식종"],
                                values["채널"], values["내용"], values["변경자"],
-                               codes.get(values["민원 ID"], ""), values["기록 시각(KST)"]))
+                               codes.get(values["민원 ID"], ""), driver, values["기록 시각(KST)"]))
             return columns, tuple(result)
 
         columns, rows = run_progress_task(
@@ -159,11 +170,11 @@ class ComplaintsHistoryDialog(QDialog):
         title = QLabel("전체 민원")
         title.setObjectName("workspaceTitle")
         layout.addWidget(title)
-        note = QLabel("현재 운영 파일의 모든 민원입니다. 명단의 검색·필터·식종과 관계없이 최근 접수부터 표시합니다. 접수일은 한국시간 기준입니다. 성명 옆에는 현재 가구 묶기 기준값을 표시합니다. 삭제된 대상자의 기준값은 빈칸입니다. 열 제목은 정렬, ▾는 필터입니다.")
+        note = QLabel("현재 운영 파일의 모든 민원입니다. 명단의 검색·필터·식종과 관계없이 최근 접수부터 표시합니다. 접수일은 한국시간 기준입니다. 배송담당은 접수일의 해당 식종 배정입니다. 성명 옆에는 현재 가구 묶기 기준값을 표시합니다. 삭제된 대상자의 기준값은 빈칸입니다. 열 제목은 정렬, ▾는 필터입니다.")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("접수일, 성명, 가구 기준값, 식종, 채널, 내용, 변경자, 변경번호 검색")
+        self.search.setPlaceholderText("접수일, 성명, 가구 기준값, 식종, 채널, 내용, 배송담당, 변경자, 변경번호 검색")
         self.search.setClearButtonEnabled(True)
         search_bar = QHBoxLayout()
         search_bar.addWidget(self.search, 1)

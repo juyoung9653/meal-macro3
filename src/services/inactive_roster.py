@@ -155,7 +155,7 @@ def _has_prior_enrollment(
                 interval.status is MealStatus.STOPPED
                 and interval.period.starts_on is not None
                 and interval.period.starts_on <= window_start
-                and interval.period.contains(window_start)
+                and interval.contains(window_start)
                 for interval in intervals_by_meal[item.meal]
             )
         )
@@ -174,6 +174,10 @@ def _enrollment_is_stopped(
     last = min(ends_on or date.max, as_of)
     if first > last:
         return True
+
+    if any(len(interval.weekdays) < 7 for interval in intervals):
+        return all(any(interval.status is MealStatus.STOPPED and interval.contains(date.fromordinal(ordinal))
+                       for interval in intervals) for ordinal in range(first.toordinal(), last.toordinal() + 1))
 
     next_required = first.toordinal()
     last_ordinal = last.toordinal()

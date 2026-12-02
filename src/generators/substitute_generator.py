@@ -71,7 +71,7 @@ def _grouping_value(row, key: str, attribute: str) -> str:
     return row.values.get(key, "") if value is None else value
 
 
-def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions):
+def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions, workbook=None):
     """Build values/styles independently of the Excel measurement boundary."""
     rows = data.selected_rows(options)
     groups = []
@@ -94,8 +94,9 @@ def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions):
     columns = [labels[key] for key in options.columns]
     sizes = tuple(range(1, max(5, max(group.meal_count for group in groups)) + 1))
     used_cols = max(len(columns) + 1, len(sizes) + 2)
-    wb = Workbook()
-    ws = wb.active
+    wb = Workbook() if workbook is None else workbook
+    ws = wb.active if workbook is None else wb.create_sheet()
+    wb.active = ws
     ws.title = "배송대타"
     for col in range(1, used_cols + 1):
         _put(ws, 1, col, "", bold=True)
@@ -106,7 +107,9 @@ def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions):
     for row_number, item in enumerate(rows, 3):
         for col in range(1, used_cols + 1):
             key = options.columns[col - 1] if col <= len(columns) else None
-            value = row_number - 2 if key == "row_number" else item.values.get(key, "") if key else ""
+            value = item.values.get(key, "") if key else ""
+            if key == "row_number":
+                value = int(item.values[key]) if options.sheets_by_jurisdiction else row_number - 2
             if key:
                 value = _preprocess(value, address=key == "road_address", note=key == "note" or labels[key] == "비고2")
             _put(ws, row_number, col, value)
@@ -241,7 +244,7 @@ def build_substitute_workbook(data: PreparedSubstituteData, options: SubstituteO
     if template_path is None:
         from src.core.settings import get_settings
         template_path = get_settings().get_substitute_template_path()
-    from src.excel.mapped_delivery_template import build_mapped_delivery_workbook
+    from src.excel.mapped_delivery_template import build_mapped_delivery_workbook, region_sheet_name
     from src.excel.delivery_templates import validate_delivery_template
     validate_delivery_template(template_path, "delivery_substitute")
     mapped = build_mapped_delivery_workbook(template_path, data, options)
@@ -251,26 +254,37 @@ def build_substitute_workbook(data: PreparedSubstituteData, options: SubstituteO
     normal_font = styles["normal_font"]
     if substitute_styles_are_default(styles) and not styles["group_styles"]:
         styles = None
-    workbook, columns, layout = _build_sheet(data, options)
+    workbook = None
     try:
-        workbook._named_styles[0].font = copy(normal_font)
-        template_widths = load_substitute_widths(template_path)
-        widths = tuple(template_widths.get(key, template_widths["note"])
-                       for key in options.columns)
-        widths += (template_widths["__summary"],) * (layout.used_cols - len(widths))
-        layout = replace(layout, fixed_column_widths=widths,
-                         group_row_heights=styles["group_row_heights"] if styles else ())
-        for index, width in enumerate(widths, 1):
-            workbook.active.column_dimensions[get_column_letter(index)].width = width
-        if styles is not None:
-            _apply_template_styles(workbook, layout, data, options, styles)
-        apply_excel_metrics(workbook, columns, layout, options,
-                            **({"preserve_styles": True} if styles is not None else {}))
-        _apply_column_alignments(workbook, layout, options)
+        for region, rows in data.sheet_groups(options).items():
+            scoped = replace(data, rows=tuple(rows)) if region is not None else data
+            workbook, columns, layout = _build_sheet(scoped, options, workbook)
+            if region is not None:
+                workbook.active.title = region_sheet_name(workbook, region, workbook.active)
+            _format_sheet(workbook, columns, layout, scoped, options, template_path, normal_font, styles)
+        workbook.active = 0
+        return workbook
     except Exception:
-        workbook.close()
+        if workbook is not None:
+            workbook.close()
         raise
-    return workbook
+
+
+def _format_sheet(workbook, columns, layout, data, options, template_path, normal_font, styles):
+    workbook._named_styles[0].font = copy(normal_font)
+    template_widths = load_substitute_widths(template_path)
+    widths = tuple(template_widths.get(key, template_widths["note"])
+                   for key in options.columns)
+    widths += (template_widths["__summary"],) * (layout.used_cols - len(widths))
+    layout = replace(layout, fixed_column_widths=widths,
+                     group_row_heights=styles["group_row_heights"] if styles else ())
+    for index, width in enumerate(widths, 1):
+        workbook.active.column_dimensions[get_column_letter(index)].width = width
+    if styles is not None:
+        _apply_template_styles(workbook, layout, data, options, styles)
+    apply_excel_metrics(workbook, columns, layout, options,
+                        **({"preserve_styles": True} if styles is not None else {}))
+    _apply_column_alignments(workbook, layout, options)
 
 
 def make_substitute_publication(data: PreparedSubstituteData, options: SubstituteOptions,

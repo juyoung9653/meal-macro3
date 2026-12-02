@@ -9,6 +9,7 @@ from enum import StrEnum
 
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -32,6 +33,7 @@ class StoppedHighlightMode(StrEnum):
 class StoppedHighlightPreference:
     mode: StoppedHighlightMode = StoppedHighlightMode.MONTH
     days: int = 30
+    show_month_stops: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, StoppedHighlightMode):
@@ -54,13 +56,13 @@ def load_preference(settings: QSettings | None, key: str | None) -> StoppedHighl
         return StoppedHighlightPreference()
     try:
         raw = json.loads(settings.value(key, ""))
-        return StoppedHighlightPreference(StoppedHighlightMode(raw["mode"]), raw["days"])
+        return StoppedHighlightPreference(StoppedHighlightMode(raw["mode"]), raw["days"], raw.get("show_month_stops") is True)
     except (TypeError, ValueError, KeyError, json.JSONDecodeError):
         return StoppedHighlightPreference()
 
 
 def save_preference(settings: QSettings, key: str, preference: StoppedHighlightPreference) -> None:
-    settings.setValue(key, json.dumps({"mode": preference.mode.value, "days": preference.days}))
+    settings.setValue(key, json.dumps({"mode": preference.mode.value, "days": preference.days, "show_month_stops": preference.show_month_stops}))
     settings.sync()
     if settings.status() != QSettings.Status.NoError:
         raise OSError("중지 표시 기간 설정을 저장하지 못했습니다.")
@@ -105,6 +107,9 @@ class StoppedHighlightDialog(QDialog):
         detail = QLabel("당월은 시작일이 속한 달 말일까지, 당일은 시작일 하루만 표시합니다. N일은 시작일을 1일째로 셉니다.")
         detail.setWordWrap(True)
         layout.addWidget(detail)
+        self.show_month_stops = QCheckBox("왼쪽 식종별 현황에 당월 중지 인원 표시")
+        self.show_month_stops.setChecked(current.show_month_stops)
+        layout.addWidget(self.show_month_stops)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -120,4 +125,4 @@ class StoppedHighlightDialog(QDialog):
         self.days.setEnabled(StoppedHighlightMode(self.mode.currentData()) is StoppedHighlightMode.DAYS)
 
     def selected_preference(self) -> StoppedHighlightPreference:
-        return StoppedHighlightPreference(StoppedHighlightMode(self.mode.currentData()), self.days.value())
+        return StoppedHighlightPreference(StoppedHighlightMode(self.mode.currentData()), self.days.value(), self.show_month_stops.isChecked())

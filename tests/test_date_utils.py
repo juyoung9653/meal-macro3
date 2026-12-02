@@ -19,6 +19,17 @@ from src.core.date_utils import (
 )
 
 
+@pytest.mark.parametrize("month", range(1, 13))
+def test_sunday_weeks_cover_each_day_once_within_five_rows(month):
+    weeks = get_week_ranges(2026, month, sunday_start=True)
+    assert len(weeks) <= 5
+    assert weeks[0][1] == date(2026, month, 1)
+    assert weeks[-1][2].day == calendar.monthrange(2026, month)[1]
+    for (_, _, previous_end), (_, start, _) in zip(weeks, weeks[1:]):
+        assert previous_end.weekday() == SAT and start.weekday() == SUN
+        assert previous_end + timedelta(days=1) == start
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

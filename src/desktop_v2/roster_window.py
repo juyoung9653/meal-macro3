@@ -60,7 +60,7 @@ from src.domain.roster import (
     additional_telephone_field_ordinal,
 )
 from src.domain.delivery_routing import RoutingState
-from src.domain.meal_status_projection import effective_meal_status
+from src.domain.meal_status_projection import delivery_interval_on, effective_meal_status
 from src.domain.school_calendar import (
     SchoolLunchCalendar,
 )
@@ -68,7 +68,7 @@ from src.domain.service_adjustments import (
     ServiceAdjustmentSchedule,
     ServiceTreatment,
 )
-from src.domain.status import MealStatus, StatusHistory
+from src.domain.status import MealStatus, StatusHistory, weekday_suffix
 from src.services.inactive_roster import inactive_person_ids
 from src.services.meal_service_availability import default_service_weekdays
 from src.version import APP_VERSION
@@ -613,6 +613,14 @@ class RosterTableModel(QAbstractTableModel):
             counts[self._contexts[person.person_id].status] += 1
         return counts
 
+    def current_month_stopped_names(self) -> dict[Meal, list[str]]:
+        names = {meal: [] for meal in _MEAL_ORDER}
+        for person in self._people:
+            for meal, start in self._contexts[person.person_id].stopped_starts.items():
+                if start and (start.year, start.month) == (self._day.year, self._day.month):
+                    names[meal].append(person.profile.name)
+        return names
+
     def meal_status_counts(self) -> dict[Meal, dict[str, int]]:
         """Count each service status for every meal in the visible roster.
 
@@ -823,20 +831,17 @@ class RosterTableModel(QAbstractTableModel):
         )
         return tuple(
             replace(column, label=self._column_aliases.get(column.key, column.label))
-            if column.custom_field is None else column
             for column in columns
         )
 
     def set_column_alias(self, key: str, label: str) -> bool:
-        """Change one built-in display label without changing its stable data key."""
+        """Change one display label without changing its stable data key."""
         column_index = next(
             (index for index, column in enumerate(self._columns) if column.key == key),
             None,
         )
         if column_index is None:
             raise ValueError("현재 명단에 없는 칼럼입니다.")
-        if self._columns[column_index].custom_field is not None:
-            raise ValueError("사용자 항목 이름은 사용자 항목 관리에서 변경해 주세요.")
         normalized = label.strip()
         if not normalized:
             raise ValueError("칼럼 이름을 입력해 주세요.")
@@ -1072,13 +1077,8 @@ class RosterTableModel(QAbstractTableModel):
                 start = None
                 if status == MealStatus.STOPPED.value:
                     history = self._histories.get((person_id, meal))
-                    if history is not None:
-                        start = next(
-                            (interval.period.starts_on for interval in history.intervals
-                             if interval.status is MealStatus.STOPPED
-                             and interval.period.contains(self._day)),
-                            None,
-                        )
+                    interval = delivery_interval_on(self._roster, history, person_id, meal, self._day)
+                    start = interval.period.starts_on if interval else None
                 stopped_starts[meal] = start
             delivery_view = self._routing_state.resolve(self._roster, person_id, self._day)
             sequences = {
@@ -1321,7 +1321,7 @@ class StatusHistoryDialog(QDialog):
             ("상태", "시작일", "종료일", "관련 기록 수"),
             tuple(
                 (
-                    _status_display(interval.status),
+                    _status_display(interval.status) + weekday_suffix(interval.weekdays),
                     _date_text(interval.period.starts_on, "지정 안 함"),
                     _date_text(interval.period.ends_on, "계속"),
                     str(len(interval.source_event_ids)),
@@ -1561,6 +1561,7 @@ class RosterWindow(QMainWindow):
                 return
         self._stopped_highlight = selected
         self._model.set_stopped_highlight(selected)
+        self._refresh_meal_summary()
 
     def current_sheet_snapshot(self) -> CurrentSheetSnapshot:
         """Freeze the active table exactly as displayed, on the UI thread."""
@@ -2360,7 +2361,7 @@ class RosterWindow(QMainWindow):
         )
         rename_callback = (
             (lambda key: launch(self._prompt_column_alias, key))
-            if column is not None and column.custom_field is None else None
+            if column is not None else None
         )
         menu = (
             self._column_layout.create_menu(self)
@@ -2457,7 +2458,6 @@ class RosterWindow(QMainWindow):
             key: label.strip()
             for key, label in value.items()
             if isinstance(key, str)
-            and not key.startswith("custom:")
             and isinstance(label, str)
             and label.strip()
             and len(label.strip()) <= 40
@@ -2884,7 +2884,10 @@ class RosterWindow(QMainWindow):
         for person_id, selected_meal in targets:
             current_status = self._model.effective_status_on(person_id, selected_meal, self._model.service_day)
             if current_status is MealStatus.DELIVERY:
-                allowed_statuses.intersection_update((MealStatus.PAUSED, MealStatus.STOPPED))
+                history = self._model._histories.get((person_id, selected_meal))
+                if history is None or not any(len(item.weekdays) < 7 and item.status is not MealStatus.DELIVERY
+                        and item.period.contains(self._model.service_day) for item in history.intervals):
+                    allowed_statuses.intersection_update((MealStatus.PAUSED, MealStatus.STOPPED))
             elif current_status is MealStatus.STOPPED:
                 allowed_statuses.intersection_update((MealStatus.DELIVERY,))
         for label, status in (
@@ -3190,6 +3193,11 @@ class RosterWindow(QMainWindow):
         self._clear_inspector()
         self._count_metric.setText(f"{self._model.rowCount()}명")
         self._refresh_column_filter_strip()
+        self._refresh_meal_summary()
+
+    def _refresh_meal_summary(self) -> None:
+        show_stops = self._stopped_highlight.show_month_stops
+        stopped = self._model.current_month_stopped_names() if show_stops else {}
         for meal, counts in self._model.meal_status_counts().items():
             summary = self._meal_summary_widgets[meal]
             defaults = next(
@@ -3202,7 +3210,10 @@ class RosterWindow(QMainWindow):
             summary.setText(
                 f"{meal.value}  배송 {counts[MealStatus.DELIVERY.value]} · "
                 f"일시중지 {counts[MealStatus.PAUSED.value]}"
+                + (f"\n당월 중지 {len(stopped[meal])}명" if show_stops else "")
             )
+            summary.setToolTip("당월 중지 · " + " · ".join(stopped[meal]) if show_stops and stopped[meal]
+                               else "현재 표시된 명단 기준입니다. '-' 비대상은 집계에서 제외합니다.")
             summary.setVisible(
                 self._model.service_day.weekday() in delivery_weekdays
                 and self._service_adjustment_schedule.provision_for(
@@ -3211,6 +3222,7 @@ class RosterWindow(QMainWindow):
                 and (
                     counts[MealStatus.DELIVERY.value] > 0
                     or counts[MealStatus.PAUSED.value] > 0
+                    or (show_stops and bool(stopped[meal]))
                 )
             )
 

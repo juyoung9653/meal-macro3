@@ -88,10 +88,11 @@ def _prepared_weekly_counts(
 
 def _format_week_range(item: WeeklyDelivery, *, include_next_month_weekend: bool = False) -> str:
     end_date = item.end_date
-    if include_next_month_weekend and end_date.weekday() in (4, 5):
+    last_weekday = 5 if item.sunday_week_start else 6
+    if include_next_month_weekend and 4 <= end_date.weekday() < last_weekday:
         next_day = end_date + timedelta(days=1)
         if next_day.day == 1:
-            end_date += timedelta(days=6 - end_date.weekday())
+            end_date += timedelta(days=last_weekday - end_date.weekday())
     return f"{item.start_date:%m.%d}~{end_date:%m.%d}"
 
 
@@ -277,11 +278,14 @@ def make_confirm_publication(
     if ph_warnings:
         log.info("일부 확인서 시트의 플레이스홀더가 생략되어 있습니다: %s", "; ".join(ph_warnings))
 
-    for dong, hh_groups in dong_households.items():
-        if single_meal_first:
-            # A confirmation block contains one serving per household member.
-            # Stable sorting retains the existing order within each block size.
-            hh_groups = dict(sorted(hh_groups.items(), key=lambda item: len(item[1])))
+    for dong, hh_groups in sorted(dong_households.items()):
+        def household_order(item):
+            members = item[1]
+            source = members[0].roster.extra
+            return (len(members) if single_meal_first else 0,
+                    _normalized_text(resolve_mapping_value(source, road_address_col, road_fallback)),
+                    _normalized_text(source.get(detail_address_col)))
+        hh_groups = dict(sorted(hh_groups.items(), key=household_order))
         hh_1 = hh_2 = hh_3 = hh_4 = hh_5 = 0
         for members in hh_groups.values():
             n = len(members)

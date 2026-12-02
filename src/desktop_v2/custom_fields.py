@@ -33,6 +33,7 @@ from src.domain.custom_field_edits import (
     PreparedCustomFieldRevision,
     build_custom_field_create_revision,
     build_custom_field_delete_revision,
+    build_custom_field_rename_revision,
 )
 from src.domain.revisions import RevisionActor
 from src.domain.roster import CustomFieldDefinition, CustomFieldType, RosterSnapshot
@@ -53,6 +54,7 @@ _TYPE_LABELS = {
 class CustomFieldAction(StrEnum):
     CREATE = "create"
     DELETE = "delete"
+    RENAME = "rename"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +93,7 @@ class CustomFieldsDialog(QDialog):
         layout.addWidget(self._list)
         row = QHBoxLayout()
         self._name = QLineEdit()
-        self._name.setPlaceholderText("새 항목 이름")
+        self._name.setPlaceholderText("추가하거나 바꿀 이름")
         self._type = QComboBox()
         for field_type in CustomFieldType:
             self._type.addItem(_TYPE_LABELS[field_type], field_type)
@@ -111,6 +113,18 @@ class CustomFieldsDialog(QDialog):
         delete.clicked.connect(self._delete)
         close = QPushButton("닫기")
         close.clicked.connect(self.reject)
+        rename = QPushButton("선택 항목 이름 바꾸기")
+        rename.setEnabled(False)
+
+        def update_rename():
+            row = self._list.currentRow()
+            name = " ".join(self._name.text().split())
+            rename.setEnabled(row >= 0 and bool(name) and self._definitions[row].name != name)
+
+        self._list.currentRowChanged.connect(update_rename)
+        self._name.textChanged.connect(update_rename)
+        rename.clicked.connect(self._rename)
+        actions.addWidget(rename)
         actions.addWidget(delete)
         actions.addStretch(1)
         actions.addWidget(close)
@@ -138,6 +152,12 @@ class CustomFieldsDialog(QDialog):
         self._choices.setEnabled(choice)
         if not choice:
             self._choices.clear()
+
+    def _rename(self) -> None:
+        definition = self._definitions[self._list.currentRow()]
+        self._request = CustomFieldRequest(CustomFieldAction.RENAME, self._name.text(),
+                                           definition_id=definition.definition_id)
+        self.accept()
 
     def _delete(self) -> None:
         row = self._list.currentRow()
@@ -241,6 +261,12 @@ class CustomFieldController:
                         revision_id=self._revision_id_factory(),
                         definition_id=self._definition_id_factory(),
                         choices=request.choices,
+                    )
+                elif request.action is CustomFieldAction.RENAME:
+                    prepared = build_custom_field_rename_revision(
+                        roster, request.definition_id, request.name or "",
+                        actor=self._actor_provider(), recorded_at=self._recorded_at_provider(),
+                        effective_on=self._effective_date_provider(), revision_id=self._revision_id_factory(),
                     )
                 else:
                     prepared = build_custom_field_delete_revision(

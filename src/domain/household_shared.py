@@ -329,7 +329,7 @@ def _values(roster, key, person_id, on, snapshot=None, *, context=None):
             ),
             None,
         )
-        interval = next((i for i in history.intervals if i.period.contains(on)), None)
+        interval = next((i for i in history.intervals if i.contains(on)), None)
         ends = []
         if enrollment is not None and enrollment.period.ends_on is not None:
             ends.append(enrollment.period.ends_on)

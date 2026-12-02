@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import date
 
 from src.domain.roster import InclusiveDateRange, Meal
-from src.domain.status import MealStatus
+from src.domain.status import MealStatus, weekday_suffix
 from src.services.monthly_meal_history import build_monthly_meal_history
 
 
@@ -28,7 +28,7 @@ def invoice_history_notes(snapshot, revisions, starts_on, ends_on, meals):
         start = "시작일 미지정" if first is None else f"{first.month}/{first.day}"
         end = "" if last is None else f"{last.month}/{last.day}"
         label = entry.status.value
-        text = f"{entry.meal.value}: {start}~{end} {label}"
+        text = f"{entry.meal.value}: {start}~{end} {label}{weekday_suffix(entry.weekdays)}"
         if text not in rows[entry.person_id]:
             rows[entry.person_id].append(text)
     return {person_id: "\n".join(lines) for person_id, lines in rows.items()}
@@ -51,7 +51,7 @@ def _merged_invoice_entries(entries, selected):
                 previous, previous_visible = merged[-1]
                 previous_end = previous.period.ends_on
                 continuous = previous_end is not None and start is not None and start.toordinal() <= previous_end.toordinal() + 1
-                if (continuous and previous.status is MealStatus.PAUSED
+                if (continuous and previous.weekdays == entry.weekdays and previous.status is MealStatus.PAUSED
                         and entry.status in (MealStatus.PAUSED, MealStatus.STOPPED)
                         and (entry.status is not MealStatus.STOPPED or entry.period.overlaps(selected))):
                     merged[-1] = (replace(entry, period=InclusiveDateRange(previous.period.starts_on, end)),

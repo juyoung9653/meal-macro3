@@ -13,7 +13,7 @@ from uuid import UUID
 from src.domain.delivery_routing import RoutingState
 from src.domain.entitlements import PhysicalShipment
 from src.domain.roster import Meal, RosterSnapshot
-from src.domain.status import MealStatus, StatusHistory
+from src.domain.status import MealStatus, StatusHistory, weekday_suffix
 
 
 def remark_sample_dates(day: date, meal: Meal, active_dates: set[date]) -> tuple[date, ...]:
@@ -103,7 +103,7 @@ def _active_action(
     if history.meal not in roster.meals_for(history.person_id, on=day):
         return ""
     for interval in history.intervals:
-        if not interval.period.contains(day):
+        if not interval.contains(day):
             continue
         start, end = interval.period.starts_on, interval.period.ends_on
         if interval.status is MealStatus.PAUSED:
@@ -111,7 +111,7 @@ def _active_action(
             period = _month_day(start) if start is not None else ""
             if start != end:
                 period += f"~{_month_day(end)}"
-            return f"일시중지 {period}"
+            return f"일시중지 {period}{weekday_suffix(interval.weekdays)}"
         if start == day and interval.status is MealStatus.STOPPED:
             return f"{interval.status.value} {_month_day(day)}~"
         # Effective intervals, rather than superseded raw events, own the action.
@@ -121,7 +121,7 @@ def _active_action(
     if (history.person_id, history.meal, day) in enrollment_starts:
         return f"신규 {_month_day(day)}~"
     if any(
-        interval.status is MealStatus.DELIVERY and interval.period.starts_on == day
+        interval.status is MealStatus.DELIVERY and interval.period.starts_on == day and interval.contains(day)
         and any(
             event.event_id in interval.source_event_ids
             and event.status is MealStatus.DELIVERY and event.period.starts_on == day

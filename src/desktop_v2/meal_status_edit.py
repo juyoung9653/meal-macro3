@@ -47,13 +47,13 @@ from src.domain.delivery_dates import (
     weekday_text,
 )
 from src.domain.status import (
-    MealStatus,
-    StatusHistory,
+    ALL_WEEKDAYS, MealStatus, StatusHistory, period_has_weekday, weekday_suffix,
 )
 from src.domain.revisions import RevisionActor
 from src.domain.meal_status_changes import build_meal_status_revision
 from src.domain.meal_status_changes import build_batch_meal_status_revision, validate_meal_status_transition
 from src.domain.intake import IntakeChannel
+from src.domain.meal_status_projection import delivery_status_on
 
 from .date_edit import WheelSafeDateEdit
 from .delivery_date_edit import DeliveryDateEdit
@@ -213,6 +213,11 @@ class MealStatusChangeDialog(QDialog):
         value = self._intake_channel.currentData()
         return None if value is None else IntakeChannel(value)
 
+    def selected_weekdays(self):
+        if self._checked_status() is MealStatus.DELIVERY or not self._use_weekdays.isChecked():
+            return ALL_WEEKDAYS
+        return tuple(day for day, check in enumerate(self._weekday_checks) if check.isChecked())
+
     def selected_note(self) -> str:
         return self._note.toPlainText().strip()
 
@@ -365,6 +370,17 @@ class MealStatusChangeDialog(QDialog):
             self._ends_on_by_meal[meal] = ends_on
             self._continue_by_meal[meal] = no_end
         period_layout.addLayout(period_grid)
+        self._use_weekdays = QCheckBox("특정 요일만 중지")
+        period_layout.addWidget(self._use_weekdays)
+        weekday_row = QHBoxLayout()
+        self._weekday_checks = []
+        for label in "월화수목금토일":
+            check = QCheckBox(label)
+            check.toggled.connect(self._refresh_state)
+            weekday_row.addWidget(check)
+            self._weekday_checks.append(check)
+        period_layout.addLayout(weekday_row)
+        self._use_weekdays.toggled.connect(self._refresh_state)
         root.addWidget(period_frame)
 
         root.addWidget(_field_label("비고"))
@@ -435,8 +451,16 @@ class MealStatusChangeDialog(QDialog):
             card.style().polish(card)
 
         status = self._checked_status()
+        self._use_weekdays.setVisible(status is not MealStatus.DELIVERY)
+        for check in self._weekday_checks:
+            check.setVisible(status is not MealStatus.DELIVERY and self._use_weekdays.isChecked())
         for meal in Meal:
             selected = self._meal_checks[meal].isChecked()
+            weekdays = (ALL_WEEKDAYS if self._use_weekdays.isChecked() and status is not MealStatus.DELIVERY
+                        and self.selected_weekdays() != ALL_WEEKDAYS
+                        else actual_delivery_weekdays(self._roster.delivery_defaults, meal))
+            for editor in (self._starts_on_by_meal[meal], self._ends_on_by_meal[meal]):
+                editor.set_weekdays(weekdays)
             no_end = self._continue_by_meal[meal]
             if status is MealStatus.PAUSED and selected and no_end.isChecked():
                 no_end.blockSignals(True)
@@ -486,7 +510,13 @@ class MealStatusChangeDialog(QDialog):
             periods = self.selected_periods()
         except ValueError as error:
             return user_error(error)
+        if not self.selected_weekdays():
+            return "중지할 요일을 하나 이상 선택해주세요."
         for meal, period in periods.items():
+            if not period_has_weekday(period, self.selected_weekdays()):
+                return f"{meal.value} 기간 안에 선택한 요일이 없습니다. 기간이나 요일을 바꿔주세요."
+            if self.selected_weekdays() != ALL_WEEKDAYS:
+                continue
             try:
                 validate_actual_delivery_date(
                     self._roster.delivery_defaults,
@@ -505,7 +535,7 @@ class MealStatusChangeDialog(QDialog):
                 return user_error(error)
         try:
             validate_meal_status_transition(self._roster, self._all_histories,
-                self.selected_targets(), status, periods)
+                self.selected_targets(), status, periods, self.selected_weekdays())
         except ValueError as error:
             return user_error(error)
         if status is MealStatus.DELIVERY:
@@ -563,7 +593,7 @@ class MealStatusChangeDialog(QDialog):
                 else _status_text(status)
             )
             lines.append(
-                f"{person.profile.name} · {meal.value}   {current} → {after}   ·   {_period_text(periods[meal])}"
+                f"{person.profile.name} · {meal.value}   {current} → {after}   ·   {_period_text(periods[meal])}{weekday_suffix(self.selected_weekdays())}"
             )
         return "\n".join(lines)
 
@@ -740,8 +770,9 @@ class MealStatusChangeController:
                 for selected_person_id, _meal in selected
             )
             changed_targets = tuple(selected) if is_batch else tuple((person_id, meal) for meal in meals)
+            weekdays = getattr(dialog, "selected_weekdays", lambda: ALL_WEEKDAYS)()
             validate_meal_status_transition(roster, all_histories, changed_targets,
-                dialog.selected_status(), periods)
+                dialog.selected_status(), periods, weekdays)
             from src.domain.school_calendar import school_lunch_calendar_from_snapshot
             school_calendar = school_lunch_calendar_from_snapshot(self._session.database.snapshot(roster.revision_id))
             if is_batch:
@@ -763,6 +794,7 @@ class MealStatusChangeController:
                     intake_channel=intake_channel,
                     note=note,
                     school_calendar=school_calendar,
+                    weekdays=weekdays,
                 )
             else:
                 prepared = build_meal_status_revision(
@@ -779,6 +811,7 @@ class MealStatusChangeController:
                     intake_channel=intake_channel,
                     note=note,
                     school_calendar=school_calendar,
+                    weekdays=weekdays,
                 )
             backup_result = save_revision(self._session, prepared.record, parent=parent)
         except Exception as error:  # noqa: BLE001 - report persistence failures at the UI boundary
@@ -823,11 +856,7 @@ def _current_state(
     if meal not in roster.meals_for(person.person_id, on=on):
         return "-"
     history = histories.get(meal)
-    return (
-        MealStatus.DELIVERY.value
-        if history is None
-        else _status_text(history.status_on(on))
-    )
+    return _status_text(delivery_status_on(roster, history, person.person_id, meal, on))
 
 
 def _date_edit(value: date, weekdays: tuple[int, ...]) -> WheelSafeDateEdit:

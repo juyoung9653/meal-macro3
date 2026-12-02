@@ -184,7 +184,7 @@ def load_status_events(
         """
         SELECT event.event_id, event.created_revision_id, event.person_id,
                event.meal, event.status, event.starts_on, event.ends_on,
-               event.recorded_at, event.source_text
+               event.recorded_at, event.source_text, json_extract(change.after_json, '$.weekdays')
         FROM status_event_projection AS event
         JOIN audit_change AS change
           ON change.revision_id = event.created_revision_id
@@ -735,6 +735,7 @@ def _status_event_from_row(row) -> StatusEvent:
         "ends_on": row[6],
         "recorded_at": row[7],
         "source_text": row[8],
+        **({"weekdays": json.loads(row[9])} if row[9] is not None else {}),
     }
     return status_event_from_state(UUID(str(row[0])), state)
 

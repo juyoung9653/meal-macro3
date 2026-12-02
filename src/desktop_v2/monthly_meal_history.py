@@ -39,10 +39,11 @@ def _revision_sort_key(value):
 
 
 def _entry_values(item):
+    from src.domain.status import weekday_suffix
     start = item.period.starts_on.isoformat() if item.period.starts_on else "시작일 미지정"
     end = item.period.ends_on.isoformat() if item.period.ends_on else ""
     return (item.name, item.meal.value, item.status.value, item.intake_channel or "-",
-            f"{start} ~ {end}", item.note, item.actor, item.revision_code)
+            f"{start} ~ {end}{weekday_suffix(item.weekdays)}", item.note, item.actor, item.revision_code)
 
 
 class MonthlyMealHistoryDialog(QDialog):

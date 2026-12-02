@@ -39,8 +39,8 @@ def test_workbook_stably_orders_household_blocks(tmp_path, profile, enabled):
         names = {name+'1' for name, _ in members}
         positions = {cell.value: cell.row for row in sheet for cell in row if cell.value in names}
         actual = sorted(positions, key=positions.get)
-        assert actual == (['한식B1','한식A1','두식1','세식1'] if enabled else
-                          ['세식1','한식B1','두식1','한식A1'])
+        assert actual == (['한식A1','한식B1','두식1','세식1'] if enabled else
+                          ['두식1','세식1','한식A1','한식B1'])
         assert created[0]['total_hh'] == 4
         assert (created[0]['count_1'], created[0]['count_2'], created[0]['count_3']) == (2,1,1)
     finally:

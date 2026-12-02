@@ -18,6 +18,10 @@ def exclude_hidden_columns(store, key):
     return value if type(value) is bool else str(value).lower() != "false"
 
 
+def sheets_by_jurisdiction(store, key):
+    return store.value(key + "/sheets_by_jurisdiction", False, type=bool)
+
+
 class SubstituteColumnVisibilityDialog(QDialog):
     def __init__(self, database_id, parent=None, *, settings=None):
         super().__init__(parent)
@@ -30,6 +34,9 @@ class SubstituteColumnVisibilityDialog(QDialog):
         self.exclude = QCheckBox("모든 시트에서 숨긴 칼럼 제외")
         self.exclude.setChecked(exclude_hidden_columns(self.store, self.key))
         layout.addWidget(self.exclude)
+        self.split_regions = QCheckBox("배송목록을 선택한 기사의 관할동별 시트로 나누기")
+        self.split_regions.setChecked(sheets_by_jurisdiction(self.store, self.key))
+        layout.addWidget(self.split_regions)
         note = QLabel(
             "어느 한 시트에서라도 보이는 칼럼은 배송대타 목록에 표시합니다.\n"
             "해제하면 모든 시트에서 숨긴 칼럼도 선택할 수 있습니다.\n\n"
@@ -46,5 +53,6 @@ class SubstituteColumnVisibilityDialog(QDialog):
 
     def accept(self):
         self.store.setValue(self.key + "/exclude_all_hidden", self.exclude.isChecked())
+        self.store.setValue(self.key + "/sheets_by_jurisdiction", self.split_regions.isChecked())
         self.store.sync()
         super().accept()

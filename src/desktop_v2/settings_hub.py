@@ -70,7 +70,7 @@ _SETTINGS_COPY = {
         "이 PC의 화면 설정에 적용",
     ),
     SettingsAction.SUBSTITUTE_COLUMNS: (
-        "배송대타 칼럼 표시", "모든 시트에서 숨긴 칼럼을 배송대타 목록에서 제외할지 정합니다.", "이 PC의 운영 파일별 설정",
+        "배송대타 칼럼 표시", "숨긴 칼럼의 표시와 배송목록의 관할동별 시트 분리를 정합니다.", "이 PC의 운영 파일별 설정",
     ),
     SettingsAction.PAUSE_CONVERSION: (
         "일시중지 자동변환", "같은 달에 배송을 재개하면 중지 기간을 일시중지로 표시할지 정합니다.", "변경 이력에 기록",
@@ -96,7 +96,7 @@ _SETTINGS_COPY = {
     ),
     SettingsAction.STOPPED_HIGHLIGHT: (
         "중지 표시 기간",
-        "중지 식종을 빨간색으로 표시할 기간을 조회일 기준으로 정합니다.",
+        "중지 표시 색을 쓸 기간과 왼쪽 식종별 현황의 당월 중지 인원 표시를 정합니다.",
         "이 PC의 운영 파일별 설정",
     ),
     SettingsAction.SEQUENCE_MODE: (
