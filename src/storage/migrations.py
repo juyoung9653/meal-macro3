@@ -953,4 +953,15 @@ MIGRATIONS = (*MIGRATIONS, Migration(
     """,),
 ))
 
+MIGRATIONS = (*MIGRATIONS, Migration(
+    version=12,
+    name="current_juso_api_key",
+    statements=("""
+        CREATE TABLE juso_api_key (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            api_key TEXT NOT NULL CHECK(length(trim(api_key)) > 0)
+        ) STRICT
+    """,),
+))
+
 CURRENT_SCHEMA_VERSION = MIGRATIONS[-1].version

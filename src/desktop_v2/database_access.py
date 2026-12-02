@@ -505,7 +505,7 @@ def relocate_database(
     lock = database_lock(target).acquire()
     try:
         backup = session.backup_now()
-        restore_backup_with_user_password(backup.path, target, password, _lock=lock)
+        restore_backup_with_user_password(backup.path, target, password, _lock=lock, relocating=True)
         try:
             settings.save_database_path(target)
         except Exception:

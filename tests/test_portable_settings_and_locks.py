@@ -103,6 +103,54 @@ def test_reset_or_relocation_without_ini_starts_fresh(tmp_path, reset, ini_setti
     assert DesktopStorageSettings(base_directory=base).database_path is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing denial")
+def test_portable_settings_can_retry_after_windows_lock(tmp_path):
+    path = tmp_path / "data" / "settings.ini"
+    with application_lock(tmp_path) as lock:
+        settings = DesktopStorageSettings(base_directory=tmp_path, app_lock=lock)
+        settings.save_paths(tmp_path / "old.sqlite3", tmp_path / "old-backups")
+        before = path.read_bytes()
+        with ExclusiveFileLock(path):
+            with pytest.raises(OSError):
+                settings.save_paths(tmp_path / "new.sqlite3", tmp_path / "new-backups")
+            assert settings.database_path == tmp_path / "old.sqlite3"
+            assert settings.backup_directory == tmp_path / "old-backups"
+        assert path.read_bytes() == before
+        settings.save_paths(tmp_path / "new.sqlite3", tmp_path / "new-backups")
+        assert settings.database_path == tmp_path / "new.sqlite3"
+        assert settings.backup_directory == tmp_path / "new-backups"
+        reopened = DesktopStorageSettings(base_directory=tmp_path, app_lock=lock)
+        assert reopened.database_path == settings.database_path
+        assert reopened.backup_directory == settings.backup_directory
+
+
+def test_portable_settings_publish_failure_preserves_original(tmp_path, monkeypatch):
+    path = tmp_path / "data" / "settings.ini"
+    path.parent.mkdir()
+    path.write_text("[extra]\ncustom_key=value\n", encoding="utf-8")
+    with application_lock(tmp_path) as lock:
+        settings = DesktopStorageSettings(base_directory=tmp_path, app_lock=lock)
+        before = path.read_bytes()
+
+        def deny_publish(staged, destination):
+            assert destination == path
+            assert raw_settings(staged).value("documents/output_retention_months", type=int) == 3
+            raise PermissionError("publication denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", deny_publish)
+            with pytest.raises(OSError):
+                settings.save_output_retention_months(3)
+        assert settings.output_retention_months == 1
+        assert path.read_bytes() == before
+        assert not list(path.parent.glob(".settings-*.ini"))
+        settings.save_output_retention_months(3)
+        assert settings.output_retention_months == 3
+        stored = raw_settings(path)
+        assert stored.value("documents/output_retention_months", type=int) == 3
+        assert stored.value("extra/custom_key") == "value"
+
+
 def test_initialization_requires_matching_live_app_lock(tmp_path):
     with pytest.raises(OSError):
         DesktopStorageSettings(base_directory=tmp_path)
@@ -295,8 +343,13 @@ def test_relocation_keeps_target_reserved_and_rolls_back_under_lock(tmp_path):
         relocate_database(session, target, "secret", settings)
         with pytest.raises(FileLockError):
             DatabaseSession.open(target, "secret")
-    with DatabaseSession.open(target, "secret"):
-        pass
+    with DatabaseSession.open(target, "secret", backup_directory=backups) as moved:
+        assert moved.try_backup_now().succeeded
+        assert moved.set_juso_api_key("sample", expected=None).succeeded
+    with DatabaseSession.open(path, "secret", backup_directory=backups) as old:
+        assert old.try_backup_now().error is not None
+    with DatabaseSession.open(target, "secret", backup_directory=backups) as moved:
+        assert moved.try_backup_now().succeeded
 
 
 @pytest.mark.parametrize("stage", ["cancel", "exception"])

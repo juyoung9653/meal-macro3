@@ -48,7 +48,7 @@ def _fill_daily_sheet(ws, sheet: DailyDeliverySheet, *, lunch_only: bool = False
     rows = [
         row
         for row in sheet.rows
-        if (row.lunch if lunch_only else row.breakfast or row.dinner)
+        if ((row.lunch or row.lunch_note) if lunch_only else (row.breakfast or row.dinner or row.dinner_note))
     ]
     rows.sort(key=lambda row: (row.lunch_order if lunch_only else row.dinner_order, row.route.driver))
     data_start = 4
@@ -97,7 +97,7 @@ def _fill_daily_sheet(ws, sheet: DailyDeliverySheet, *, lunch_only: bool = False
     for row_no, row_data in enumerate(rows, start=data_start):
         _literal(ws.cell(row_no, 3), row_data.route.region)
         if lunch_only:
-            ws.cell(row_no, 4, row_data.lunch)
+            ws.cell(row_no, 4, row_data.lunch or None)
             ws.merge_cells(
                 start_row=row_no,
                 start_column=4,
@@ -120,7 +120,8 @@ def _fill_daily_sheet(ws, sheet: DailyDeliverySheet, *, lunch_only: bool = False
         driver_rows = rows[start_idx : end_idx + 1]
         _literal(ws.cell(first_row, 2), driver_rows[0].route.driver)
         if lunch_only:
-            ws.cell(first_row, 6, f"=SUM(D{first_row}:D{last_row})")
+            if any(row.lunch for row in driver_rows):
+                ws.cell(first_row, 6, f"=SUM(D{first_row}:D{last_row})")
             driver_households = [
                 key for row in driver_rows for key in row._lunch_household_keys
             ]
@@ -166,8 +167,9 @@ def _fill_daily_sheet(ws, sheet: DailyDeliverySheet, *, lunch_only: bool = False
     # 합계 행
     if rows:
         if lunch_only:
-            ws.cell(total_row, 4, f"=SUM(D{data_start}:D{data_end})")
-            ws.cell(total_row, 6, f"=SUM(F{data_start}:F{data_end})")
+            if any(row.lunch for row in rows):
+                ws.cell(total_row, 4, f"=SUM(D{data_start}:D{data_end})")
+                ws.cell(total_row, 6, f"=SUM(F{data_start}:F{data_end})")
         else:
             for total_column, source_column, field in ((4, "D", "breakfast"), (5, "E", "dinner"),
                                                        (6, "F", "breakfast"), (8, "H", "dinner")):

@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from datetime import date
 import re
+from unicodedata import normalize
 from uuid import UUID
 
 from src.domain.roster import CustomFieldType, Meal, DeliveryAssignment, normalize_phone
@@ -165,6 +166,8 @@ def lunch_value_rows(current, result, plan, *, include_assignments=True):
                 continue
             before, incoming = getattr(old, key), obs.profile_values[field]
             if key in ("mobile_phone", "telephone") and normalize_phone(before) == normalize_phone(incoming):
+                continue
+            if field is ProfileField.NAME and normalize("NFC", before) == normalize("NFC", incoming):
                 continue
             proposed = getattr(merged, key)
             automatic = key in SCHOOL_FIELDS and school_choice is not None

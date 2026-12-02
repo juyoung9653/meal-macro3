@@ -10,7 +10,6 @@ from src.domain.roster import CustomFieldDefinition, CustomFieldType, Person, Pe
 from src.domain.revisions import RevisionActor, RevisionMetadata, RevisionRecord, RevisionSource
 from src.domain.projections import roster_audit_changes
 from src.services.juso_api import AddressNotFoundError, JusoServiceError
-from src.services.juso_credentials import CredentialStore, CredentialStoreError, SERVICE_NAME
 from src.services.old_address_update import NEW_COLUMN, prepare_address_update, validate_columns
 from src.storage.database_session import DatabaseSession
 from src.storage.encrypted_database import RevisionConflictError
@@ -139,43 +138,59 @@ def test_revision_persists_reopens_and_rejects_conflict_atomically(roster, tmp_p
             p.person_id: p.profile.road_address for p in roster.persons}
 
 
-class Vault:
-    CRED_TYPE_GENERIC = 1
-    CRED_PERSIST_LOCAL_MACHINE = 2
+def test_key_updates_and_deletion_reach_existing_backup_without_roster_history(tmp_path, roster):
+    from src.storage.database_credentials import credential_path_for
 
-    def __init__(self):
-        self.record = None
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    path = tmp_path / "address.sqlite3"
+    with DatabaseSession.create(path, "password", backup_directory=folder) as session:
+        seed(session, roster)
+        expected = None
+        for index, key in enumerate(("synthetic-first", "synthetic-second", None)):
+            result = session.set_juso_api_key(key, expected=expected)
+            assert result.succeeded
+            assert session.database.latest_revision_id() == roster.revision_id
+            with DatabaseSession.restore_and_open_with_user_password(
+                result.record.path, tmp_path / f"restore-{index}.sqlite3", "password"
+            ) as restored:
+                assert restored.database.juso_api_key() == key
+                assert restored.database.snapshot(roster.revision_id) == session.database.snapshot(roster.revision_id)
+            for item in (path, result.record.path, credential_path_for(result.record.path)):
+                assert b"synthetic-first" not in item.read_bytes()
+                assert b"synthetic-second" not in item.read_bytes()
+            expected = key
+    with DatabaseSession.open(path, "password") as session:
+        assert session.database.juso_api_key() is None
 
-    def CredRead(self, target, kind):
-        assert target == SERVICE_NAME
-        if self.record is None:
-            error = OSError("missing")
-            error.winerror = 1168
-            raise error
-        return self.record
 
-    def CredWrite(self, record, flags):
-        # Match pywin32: writes require text; reads return UTF-16 bytes.
-        if not isinstance(record["CredentialBlob"], str):
-            raise TypeError("CredentialBlob must be Unicode")
-        self.record = {**record, "CredentialBlob": record["CredentialBlob"].encode("utf-16-le")}
+def test_key_dialog_import_requires_save_and_stale_edits_keep_newer_key(tmp_path, app, monkeypatch):
+    from src.desktop_v2 import old_address
+    calls, warnings = [], []
 
-    def CredDelete(self, target, kind, flags):
-        self.record = None
+    def read_legacy():
+        calls.append(True)
+        return "synthetic-legacy"
 
-
-def test_credentials_use_only_user_local_windows_vault():
-    vault = Vault()
-    store = CredentialStore(vault)
-    assert store.get_api_key() is None
-    store.save_api_key(" synthetic-key ")
-    assert vault.record["Persist"] == vault.CRED_PERSIST_LOCAL_MACHINE
-    assert store.get_api_key() == "synthetic-key"
-    with pytest.raises(CredentialStoreError):
-        store.save_api_key(" ")
-    assert store.get_api_key() == "synthetic-key"
-    store.delete_api_key()
-    assert store.get_api_key() is None
+    monkeypatch.setattr(old_address, "read_legacy_juso_key", read_legacy)
+    messages = SimpleNamespace(warning=lambda *args: warnings.append(args[-1]))
+    with DatabaseSession.create(tmp_path / "keys.sqlite3", "password") as session:
+        dialog = old_address.JusoKeyDialog(session, message_box=messages)
+        other = old_address.JusoKeyDialog(session, message_box=messages)
+        assert not calls
+        dialog._import_legacy()
+        assert calls and session.database.juso_api_key() is None
+        dialog._save()
+        assert session.database.juso_api_key() == "synthetic-legacy"
+        other.key_edit.setText("synthetic-new")
+        other._save()
+        assert warnings and "synthetic" not in warnings[-1]
+        assert session.database.juso_api_key() == "synthetic-legacy"
+        assert other.key_edit.text() == "synthetic-new"
+        other._save()
+        assert session.database.juso_api_key() == "synthetic-new"
+        other._save()  # Empty input keeps the saved value.
+        assert session.database.juso_api_key() == "synthetic-new"
 
 
 @pytest.fixture
@@ -206,11 +221,11 @@ def test_actual_settings_entry_routes_to_address_dialog(app, roster, monkeypatch
     from src.desktop_v2.application import DesktopStartupController
     from src.desktop_v2.settings_hub import SettingsAction
     from src.desktop_v2.roster_window import RosterWindow
-    monkeypatch.setattr(old_address, "CredentialStore", lambda: CredentialStore(Vault()))
     action = getattr(SettingsAction, action_name)
     controller = DesktopStartupController.__new__(DesktopStartupController)
     controller._settings_hub_dialog_type = lambda parent: SimpleNamespace(selected_action=action)
-    session = SimpleNamespace(database=SimpleNamespace(current_roster=lambda: roster, snapshot=lambda _: None))
+    session = SimpleNamespace(database=SimpleNamespace(
+        current_roster=lambda: roster, snapshot=lambda _: None, juso_api_key=lambda: None))
     window = RosterWindow(roster)
     steps = controller._run_settings_hub.steps(controller, session, window)
     try:
@@ -229,10 +244,13 @@ def test_controller_commits_once_refreshes_before_report_and_cancel_does_not_wri
     from src.desktop_v2 import old_address
     from src.desktop_v2.roster_window import RosterTableModel
     monkeypatch.setattr(old_address, "save_revision", lambda session, record, **kwargs: session.append_revision(record))
-    store = SimpleNamespace(get_api_key=lambda: "synthetic-key")
     with DatabaseSession.create(tmp_path / "controller.sqlite3", "password") as session:
         seed(session, roster)
-        controller = old_address.OldAddressController(session, store=store, client_type=lambda key: Client())
+        session.set_juso_api_key("synthetic-key", expected=None)
+        def client(key):
+            assert key == "synthetic-key"
+            return Client()
+        controller = old_address.OldAddressController(session, client_type=client)
         displayed = []
         controller.on_saved = displayed.append
         steps = controller.run.steps(controller, RosterTableModel(roster).columns, DAY)

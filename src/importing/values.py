@@ -89,6 +89,8 @@ def apply_import_values(current, result, plan, choices):
                 meal = Meal(row.field.split(":", 1)[1])
                 enrollments = [e for e in enrollments if (e.person_id, e.meal) != (row.person_id, meal)]
                 enrollments.extend(e for e in current.enrollments if (e.person_id, e.meal) == (row.person_id, meal))
+                if meal is Meal.LUNCH:
+                    persons[row.person_id] = replace(person, lunch_period=current.person(row.person_id).lunch_period)
             continue
         if row.field.startswith("custom:"):
             key = UUID(row.field[7:])

@@ -1,7 +1,9 @@
 """Excel inspection and typed-observation Adapter tests."""
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from unicodedata import normalize
 from uuid import UUID
 from zipfile import ZipFile
 
@@ -21,6 +23,7 @@ from src.importing.contracts import (
     PhoneNormalization,
     ProfileField,
 )
+from src.importing.households import HouseholdMatchingRule, stage_household_grouping
 from src.importing.profile_history import StoredImportProfile
 from src.importing.workbook import (
     WorkbookImportPasswordError,
@@ -421,7 +424,8 @@ def test_table_mode_resolves_absolute_and_relative_relationship_targets(
     assert inspection.preview_rows[0].values == ("아동", "중식")
 
 
-def test_table_mode_keeps_reading_after_one_hundred_blank_body_rows(tmp_path: Path):
+@pytest.mark.parametrize("table_name", [None, "명단"])
+def test_import_keeps_reading_after_one_hundred_blank_body_rows(tmp_path, table_name):
     path = tmp_path / "gaps.xlsx"
     workbook = openpyxl.Workbook()
     worksheet = workbook.active
@@ -438,7 +442,7 @@ def test_table_mode_keeps_reading_after_one_hundred_blank_body_rows(tmp_path: Pa
         combined_meals_column="B",
     )
 
-    preview = parse_workbook(path, profile, table_name="명단")
+    preview = parse_workbook(path, profile, table_name=table_name)
     assert preview.can_continue
     assert tuple(person.name for person in preview.observations) == ("첫 아동", "뒤 아동")
     assert preview.observations[-1].source.row_numbers == (103,)
@@ -638,6 +642,27 @@ def test_six_digit_birth_dates_infer_the_latest_nonfuture_century(
     assert observations["선행0숫자값"].birth_date == date(
         inferred_year(1), 2, 3
     )
+
+
+def test_bad_cells_are_reviewable_and_written_year_is_preserved(tmp_path):
+    path = tmp_path / "cell-errors.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(("성명", "생년월일", "식종"))
+    sheet.append(("정상", "2001-1-2", "석식"))
+    sheet.append(("시간", 0.5, "석식"))
+    sheet.append(("날짜 없음", 0, "석식"))
+    sheet.append(("#REF!", None, "석식"))
+    workbook.save(path)
+    workbook.close()
+
+    preview = parse_workbook(path, _birth_date_profile())
+    assert [(item.name, item.birth_date) for item in preview.observations] == [("정상", date(2001, 1, 2))]
+    assert {(issue.row_number, issue.column) for issue in preview.blocking_issues} == {(3, "B"), (4, "B"), (5, "A")}
+    corrected = parse_workbook(path, _birth_date_profile(),
+                               cell_overrides={(3, "B"): "2015-01-02", (4, "B"): "", (5, "A"): "정정"})
+    assert corrected.can_continue
+    assert len(corrected.observations) == 4
 
 
 def test_resident_registration_numbers_import_only_their_birth_dates(
@@ -1342,3 +1367,95 @@ def test_raw_header_preview_preserves_blank_rows_and_limits_large_sheet(tmp_path
     assert later.rows[20].row_number == 220
     assert later.rows[20].values == ("성명",)
     assert later.rows[21].values == ("합성아동",)
+
+
+def test_manual_import_checks_mapped_data_beyond_limit_after_blank_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(workbook_module, "_MAX_DATA_ROWS", 105)
+    path = tmp_path / "range.xlsx"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(("성명", "생년월일", "식종"))
+    sheet.append(("첫 아동", None, "조식"))
+    sheet["A107"].number_format = "@"
+    sheet["D108"] = "연결하지 않은 열"
+    book.save(path)
+    assert parse_workbook(path, _birth_date_profile()).can_continue
+
+    sheet["A107"] = "범위 밖 아동"
+    book.save(path)
+    book.close()
+    preview = parse_workbook(path, _birth_date_profile())
+    assert not preview.can_continue
+    assert [issue.row_number for issue in preview.blocking_issues] == [107]
+    assert "파일을 나눠" in preview.blocking_issues[0].message
+
+
+def test_combined_meal_qualifiers_require_cell_review_before_enrollment(tmp_path):
+    path = tmp_path / "meals.xlsx"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(("성명", "생년월일", "식종"))
+    sheet.append(("첫 아동", None, "조식 / 중식 제외"))
+    sheet.append(("둘째 아동", None, "석식 미신청"))
+    sheet.append(("셋째 아동", None, "아침 또는 저녁"))
+    sheet.append(("넷째 아동", None, "연중 조식 / 석식 대상, 중식(방중)"))
+    book.save(path)
+    book.close()
+    profile = _birth_date_profile()
+    preview = parse_workbook(path, profile)
+    assert [(i.row_number, i.column) for i in preview.blocking_issues] == [(2, "C"), (3, "C"), (4, "C")]
+    assert [obs.meals for obs in preview.observations] == [tuple(Meal)]
+    corrected = parse_workbook(path, profile, cell_overrides={(2, "C"): "아침", (3, "C"): "", (4, "C"): "저녁"})
+    assert corrected.can_continue
+    assert [obs.meals for obs in corrected.observations] == [(Meal.BREAKFAST,), (), (Meal.DINNER,), tuple(Meal)]
+
+
+@pytest.mark.parametrize("mode", tuple(PhoneNormalization))
+def test_multi_phone_cell_is_reviewed_and_korean_international_numbers_share_one_household(tmp_path, mode):
+    path = tmp_path / "phones.xlsx"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(("성명", "생년월일", "식종", "핸드폰"))
+    phones = ["010-0000-0001 / 010-0000-0002", "+82 10-0000-0003", "010-0000-0003", "821000000003"]
+    for i, phone in enumerate(phones):
+        sheet.append((f"아동{i}", None, "석식", phone))
+    book.save(path)
+    book.close()
+    profile = _birth_date_profile()
+    profile = replace(profile, profile_columns={**profile.profile_columns, ProfileField.MOBILE_PHONE: "D"},
+                      phone_normalization=mode)
+    preview = parse_workbook(path, profile)
+    assert [(i.row_number, i.column, i.current_value) for i in preview.blocking_issues] == [(2, "D", phones[0])]
+    expected = {
+        PhoneNormalization.PRESERVE: phones[1],
+        PhoneNormalization.KOREAN: "010-0000-0003",
+        PhoneNormalization.DIGITS: "01000000003",
+    }
+    assert preview.observations[0].profile_values[ProfileField.MOBILE_PHONE] == expected[mode]
+    corrected = parse_workbook(path, profile, cell_overrides={(2, "D"): "010-0000-0001"})
+    assert corrected.can_continue
+    plan = stage_household_grouping(corrected.observations, HouseholdMatchingRule(UUID(int=42), 1),
+                                    effective_on=date(2026, 8, 17))
+    groups = [plan.default_household_ids[obs.observation_id] for obs in corrected.observations]
+    assert groups[0] != groups[1] == groups[2] == groups[3]
+
+
+def test_unicode_name_variants_combine_only_for_the_same_birth_date(tmp_path):
+    path = tmp_path / "names.xlsx"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    name = "가상 아동"
+    sheet.append(("성명", "생년월일", "식종"))
+    sheet.append((normalize("NFD", name), "20150302", "조식"))
+    sheet.append((name, "20150302", "석식"))
+    sheet.append((name, "20160302", "중식"))
+    book.save(path)
+    book.close()
+    preview = parse_workbook(path, _birth_date_profile())
+    assert preview.issues == ()
+    first, second = preview.observations
+    assert first.name == second.name == name
+    assert first.source.row_numbers == (2, 3)
+    assert first.meals == (Meal.BREAKFAST, Meal.DINNER)
+    assert second.source.row_numbers == (4,)
+    assert first.birth_date != second.birth_date

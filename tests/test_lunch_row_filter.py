@@ -1,5 +1,5 @@
 """Lunch import filters operate on source cells before parsing excluded rows."""
-from tests.import_wizard_helpers import advance_wizard
+from tests.import_wizard_helpers import advance_wizard, select_single_header_source
 
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
@@ -94,7 +94,7 @@ def test_wizard_requires_filtered_preview_and_normal_import_ignores_filter(tmp_p
     wizard.set_lunch_calendar_entries((calendar_entry(),))
     try:
         wizard.purpose_combo.setCurrentIndex(wizard.purpose_combo.findData(ImportPurpose.VACATION_LUNCH))
-        wizard.path_edit.setText(str(path))
+        select_single_header_source(wizard, path)
         assert wizard._inspect_source()
         advance_wizard(wizard)
         wizard.lunch_filter_mode.setCurrentIndex(wizard.lunch_filter_mode.findData('equals'))
@@ -125,7 +125,8 @@ def test_saved_filter_is_restored_and_first_import_stays_full(tmp_path):
     wizard=RosterImportWizard(existing_profiles=(stored,),allow_vacation_lunch=True)
     try:
         wizard.purpose_combo.setCurrentIndex(wizard.purpose_combo.findData(ImportPurpose.VACATION_LUNCH))
-        wizard.path_edit.setText(str(path));assert wizard._inspect_source()
+        select_single_header_source(wizard, path)
+        assert wizard._inspect_source()
         advance_wizard(wizard)
         assert wizard._build_profile().row_filter==p.row_filter
     finally:

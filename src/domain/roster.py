@@ -580,7 +580,14 @@ def normalize_phone(value: str | None) -> str:
     if not isinstance(value, str):
         raise TypeError("핸드폰은 문자열 또는 None이어야 합니다.")
     normalized = normalize("NFKC", value)
-    return "".join(character for character in normalized if character in "0123456789")
+    digits = "".join(character for character in normalized if character in "0123456789")
+    # Older Korean-format imports saved +82 mobile numbers as bare digits.
+    legacy_mobile = normalized.strip() == digits and digits.startswith("8210") and len(digits) == 12
+    if normalized.lstrip().startswith("+82") or legacy_mobile:
+        national = digits[2:].removeprefix("0")
+        if 8 <= len(national) <= 10:
+            return "0" + national
+    return digits
 
 
 def additional_mobile_phone_field_name(ordinal: int) -> str:

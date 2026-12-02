@@ -15,6 +15,7 @@ from pathlib import Path
 from stat import S_ISREG
 from types import MappingProxyType
 from typing import Any, cast
+from unicodedata import normalize
 from uuid import UUID, uuid5
 from zipfile import BadZipFile
 
@@ -51,7 +52,18 @@ from .contracts import (
 _MAX_COLUMNS = 256  # Legacy worksheet header discovery only.
 _MAX_XLSX_COLUMN = column_index_from_string("XFD")
 _MAX_DATA_ROWS = 50_000
-_BLANK_ROW_STOP = 100
+_MEAL_NAMES = {
+    "조식": Meal.BREAKFAST, "아침": Meal.BREAKFAST,
+    "중식": Meal.LUNCH, "점심": Meal.LUNCH,
+    "석식": Meal.DINNER, "저녁": Meal.DINNER,
+}
+_MEAL_NAME = re.compile("|".join(_MEAL_NAMES))
+# Only explicit meal names and affirmative labels can grant enrollment.
+_MEAL_QUALIFIER = (
+    r"연중|학기중|방학중|방학|방중|토공휴일|토요일|공휴일|평일|주말|"
+    r"대상자?|지원|신청|가입|급식|식사|제공"
+)
+_MEAL_WORD = re.compile(rf"{_MEAL_NAME.pattern}|{_MEAL_QUALIFIER}|\((?:{_MEAL_QUALIFIER})\)")
 _OBSERVATION_NAMESPACE = UUID("bd5ecf05-6f24-47d8-b84d-a5de9b08d094")
 _COLUMN_PATTERN = re.compile(r"^[A-Za-z]{1,3}$")
 _RRN_DASHED_PATTERN = re.compile(
@@ -75,7 +87,7 @@ _RRN_CENTURY_BY_DISCRIMINATOR = {
     "7": 2000,
     "8": 2000,
 }
-_DATE_SEPARATORS = re.compile(r"[./년월\-]+")
+_SEPARATED_BIRTH_DATE = re.compile(r"(\d{4}|\d{2})\s*[./년-]\s*(\d{1,2})\s*[./월-]\s*(\d{1,2})\s*[일.]?")
 _INVALID = object()
 _PROFILE_FIELD_LABELS = {
     ProfileField.NAME: "성명",
@@ -1130,30 +1142,31 @@ def _read_observations(
     mapped_indexes = tuple(sorted(set(indexes.values())))
     max_column = max(mapped_indexes)
     first_row = profile.data_start_row
-    declared_last = end_row if end_row is not None else worksheet.max_row or first_row
-    last_row = min(declared_last, first_row + _MAX_DATA_ROWS - 1)
+    last_allowed_row = first_row + _MAX_DATA_ROWS - 1
+    corrected_rows = {row for row, _ in overrides}
     result: list[_RawObservation] = []
-    blank_run = 0
-    saw_data = False
     rows = worksheet.iter_rows(
         min_row=first_row,
-        max_row=last_row,
+        max_row=end_row,
         min_col=1,
         max_col=max_column,
     )
     for row_number, source_cells in enumerate(rows, start=first_row):
         if row_number in excluded_rows:
-            saw_data = True
-            blank_run = 0
             continue
-        cells = _cell_inputs(source_cells, row_number, overrides)
+        # Ignore formatting-only rows, including those beyond the import limit.
+        cells = _cell_inputs(source_cells, row_number, overrides) if row_number in corrected_rows else source_cells
         if all(_is_blank(cells[index - 1].value) for index in mapped_indexes):
-            blank_run += 1
-            if end_row is None and saw_data and blank_run >= _BLANK_ROW_STOP:
-                break
             continue
-        saw_data = True
-        blank_run = 0
+        if row_number > last_allowed_row:
+            issues.append(ImportIssue(
+                row_number, None,
+                f"연결한 열의 {row_number:,}행에 값이 있습니다. 데이터 시작 행부터 "
+                f"{_MAX_DATA_ROWS:,}행 안에 명단이 들어오도록 빈 행을 줄이거나 파일을 나눠주세요.",
+            ))
+            break
+        if row_number not in corrected_rows:
+            cells = _cell_inputs(source_cells, row_number, overrides)
         if profile.row_filter is not None:
             index = indexes[profile.row_filter.column]
             cell = cells[index - 1]
@@ -1176,14 +1189,6 @@ def _read_observations(
         )
         if raw is not None and len(issues) == before_issue_count:
             result.append(raw)
-    if declared_last > last_row and blank_run < _BLANK_ROW_STOP:
-        issues.append(
-            ImportIssue(
-                last_row,
-                None,
-                f"한 번에 {_MAX_DATA_ROWS:,}행까지만 가져올 수 있습니다.",
-            )
-        )
     return result
 
 
@@ -1297,12 +1302,13 @@ def _safe_cell_value(
     column: str,
     issues: list[ImportIssue],
 ) -> object:
-    if cell.data_type == "f":
+    if cell.data_type in {"f", "e"}:
         issues.append(
             ImportIssue(
                 row_number,
                 column,
-                "수식 셀은 명단 값으로 가져올 수 없습니다. 값으로 붙여넣어 주세요.",
+                "수식 셀은 명단 값으로 가져올 수 없습니다. 값으로 붙여넣어 주세요."
+                if cell.data_type == "f" else "Excel 오류가 있는 셀입니다. 원래 값을 확인해 입력해주세요.",
                 current_value=_display_value(cell.value),
             )
         )
@@ -1321,7 +1327,14 @@ def _profile_value(
     text = _optional_text(value)
     if text is None:
         return None
+    if field is ProfileField.NAME:
+        return normalize("NFC", text)
     if field in (ProfileField.TELEPHONE, ProfileField.MOBILE_PHONE):
+        phone_text = normalize("NFKC", _display_value(value))
+        parts = re.split(r"[/,;|\n]+", phone_text)
+        if (len(re.findall(r"[0-9]", phone_text)) > 15
+                or sum(len(normalize_phone(part)) >= 7 for part in parts) > 1):
+            raise ValueError("한 칸에는 전화번호 하나만 입력할 수 있습니다. 번호를 확인해 하나만 입력해주세요.")
         if not normalize_phone(text):
             return None
         return _phone_value(text, profile.phone_normalization)
@@ -1344,7 +1357,15 @@ def _date_value(
     rrn_birth_date = _rrn_birth_date(value, text)
     if rrn_birth_date is not None:
         return rrn_birth_date
-    digits = "".join(character for character in text if character.isdigit())
+    if match := _SEPARATED_BIRTH_DATE.fullmatch(text):
+        year, month, day = match.groups()
+        try:
+            if len(year) == 4:
+                return date(int(year), int(month), int(day))
+            return _six_digit_birth_date(year + month.zfill(2) + day.zfill(2))
+        except ValueError as error:
+            raise ValueError("생년월일의 연도·월·일을 확인해주세요.") from error
+    digits = text if text.isdecimal() else ""
     integer_number = (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
@@ -1368,16 +1389,17 @@ def _date_value(
             return date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
         except ValueError as error:
             raise ValueError(f"생년월일 값이 올바르지 않습니다: {text}") from error
-    if mode is DateNormalization.AUTO and isinstance(value, (int, float)):
+    if mode is DateNormalization.AUTO and isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
             converted = from_excel(value, workbook.epoch)
         except (TypeError, ValueError, OverflowError) as error:
             raise ValueError(f"생년월일 값이 올바르지 않습니다: {text}") from error
-        return converted.date() if isinstance(converted, datetime) else converted
+        if isinstance(converted, datetime):
+            return converted.date()
+        raise ValueError("날짜를 읽을 수 없습니다. 생년월일을 연도·월·일로 입력해주세요.")
     if mode is DateNormalization.AUTO:
-        normalized = _DATE_SEPARATORS.sub("-", text).strip("-일 ")
         try:
-            return date.fromisoformat(normalized)
+            return date.fromisoformat(text)
         except ValueError:
             pass
     raise ValueError(
@@ -1507,29 +1529,20 @@ def _combined_meals(
     text = _display_value(value)
     if not text:
         return ()
-    aliases = {
-        "조식": Meal.BREAKFAST,
-        "아침": Meal.BREAKFAST,
-        "중식": Meal.LUNCH,
-        "점심": Meal.LUNCH,
-        "석식": Meal.DINNER,
-        "저녁": Meal.DINNER,
-    }
-    text_key = _text_key(text)
-    selected = {
-        meal
-        for alias, meal in aliases.items()
-        if _text_key(alias) in text_key
-    }
-    if not selected:
+    text_key = _text_key(normalize("NFKC", text)).replace("토·공휴일", "토공휴일")
+    labels = re.split(r"[,;/·ㆍ、+&|]|및|와|과", text_key)
+    if any(not _MEAL_NAME.search(label) or _MEAL_WORD.sub("", label) for label in labels):
         issues.append(
             ImportIssue(
                 row_number,
                 column,
-                "알 수 없는 식종 값입니다. 셀 안에 조식, 중식 또는 석식이 포함되어야 합니다.",
+                "받을 식종을 구분하기 어렵습니다. 받을 식종만 조식, 중식, 석식으로 입력하고, "
+                "모두 받지 않으면 칸을 비워주세요.",
                 current_value=text,
             )
         )
+        return ()
+    selected = {_MEAL_NAMES[name] for name in _MEAL_NAME.findall(text_key)}
     return tuple(meal for meal in Meal if meal in selected)
 
 

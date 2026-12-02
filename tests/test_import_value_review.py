@@ -208,6 +208,28 @@ def test_choosing_existing_custom_text_keeps_exact_whitespace():
         dialog.close()
 
 
+@pytest.mark.parametrize("keep_existing", [True, False])
+def test_lunch_enrollment_choice_preserves_matching_personal_dates(keep_existing):
+    from uuid import uuid4
+    from src.domain.roster import InclusiveDateRange, Meal, MealEnrollment
+    from src.importing.reconciliation import stage_reconciliation
+    from src.importing.application import apply_reconciliation
+    from tests.test_lunch_value_review import DAY
+
+    current, plan, _ = scenario()
+    period = InclusiveDateRange(date(2026, 7, 27), date(2026, 8, 21))
+    current = replace(current, persons=(replace(current.person(PERSON_ID), lunch_period=period),),
+                      enrollments=(MealEnrollment(PERSON_ID, Meal.LUNCH, period),))
+    observation = replace(plan.staged_people[0].observation, meals=(Meal.DINNER,))
+    plan = stage_reconciliation(current, (observation,), effective_on=DAY)
+    candidate = apply_reconciliation(current, plan, new_revision_id=uuid4())
+    choices = {row.key: row.before if keep_existing else row.incoming
+               for row in import_value_rows(current, candidate, plan) if not row.automatic}
+    saved = apply_import_values(current, candidate, plan, choices).snapshot
+    assert saved.person(PERSON_ID).lunch_period == (period if keep_existing else InclusiveDateRange())
+    assert (Meal.LUNCH in saved.meals_for(PERSON_ID, on=DAY)) == keep_existing
+
+
 def test_conflict_list_omits_new_blank_and_automatic_values():
     from src.importing.values import conflicting_value_rows
     current, plan, result = scenario(

@@ -22,7 +22,8 @@ class OutputRetentionDialog(QDialog):
         title = QLabel("출력 파일 보관기간")
         title.setObjectName("workspaceTitle")
         root.addWidget(title)
-        description = QLabel("output 폴더 안에서 마지막 수정 후 보관기간이 지난 파일을 자동 삭제합니다. 기본값은 1개월입니다.")
+        description = QLabel("output 폴더와 그 하위 폴더에서 마지막 수정 후 보관기간이 지난 파일을 자동 삭제합니다. "
+                             "기본값은 1개월입니다.")
         description.setWordWrap(True)
         root.addWidget(description)
         location = QLabel(str(settings.base_directory / "output"))
@@ -37,7 +38,8 @@ class OutputRetentionDialog(QDialog):
         self.months.setValue(settings.output_retention_months)
         form.addRow("보관기간", self.months)
         root.addLayout(form)
-        note = QLabel("앱을 열 때와 실행 중 매시간 확인합니다. 하위 폴더의 파일도 포함하며, 다른 저장 폴더는 정리하지 않습니다. 변경한 기간은 다음 확인부터 적용합니다.")
+        note = QLabel("앱을 열 때와 실행 중 매시간 확인합니다. 운영 파일·백업·비밀번호 정보는 보존합니다. "
+                      "변경한 기간은 다음 확인부터 적용합니다.")
         note.setWordWrap(True)
         root.addWidget(note)
         self.error = QLabel()
@@ -86,8 +88,10 @@ class OutputCleanupScheduler(QObject):
                 self._future.result()
             except Exception:
                 logging.getLogger(__name__).exception("Output retention check failed")
-        self._future = self._pool.submit(cleanup_output_files, self._settings.base_directory,
-                                         self._settings.output_retention_months)
+        self._future = self._pool.submit(
+            cleanup_output_files, self._settings.base_directory, self._settings.output_retention_months,
+            database_path=self._settings.database_path,
+        )
 
     def stop(self):
         self._stopped = True

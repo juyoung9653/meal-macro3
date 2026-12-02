@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import StrEnum
+from unicodedata import normalize
 from uuid import UUID
 
 from src.domain.roster import Meal, Person, RosterSnapshot, normalize_phone
@@ -430,6 +431,8 @@ def _profile_values_equal(
 ) -> bool:
     if field in (ProfileField.TELEPHONE, ProfileField.MOBILE_PHONE):
         return normalize_phone(before) == normalize_phone(after)
+    if field is ProfileField.NAME and isinstance(before, str) and isinstance(after, str):
+        return _name_key(before) == _name_key(after)
     if isinstance(before, str) and isinstance(after, str):
         return "".join(before.split()).casefold() == "".join(
             after.split()
@@ -462,7 +465,7 @@ def _household_candidates(
 
 
 def _name_key(value: str) -> str:
-    return "".join(value.split()).casefold()
+    return "".join(normalize("NFC", value).split()).casefold()
 
 
 def _uuid_tuple(values: tuple[UUID, ...], label: str) -> tuple[UUID, ...]:

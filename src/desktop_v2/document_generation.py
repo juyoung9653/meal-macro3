@@ -351,7 +351,7 @@ class DocumentGenerationController:
                 variants = []
                 if any(report.show_term or report.breakfast_total or report.dinner_total for report in prepared.reports):
                     variants.append(("dinner", "석식"))
-                if any(report.lunch_total for report in prepared.reports):
+                if any(report.show_lunch or report.lunch_total for report in prepared.reports):
                     variants.append(("lunch", "중식"))
                 for variant, meal in variants:
                     source = store.selected(action, meal=meal) or Path(self._settings.get_happy_report_template_path(meal))

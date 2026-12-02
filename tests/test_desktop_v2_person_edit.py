@@ -175,6 +175,50 @@ def test_delivery_editor_accepts_arbitrary_form_and_cancel_keeps_original(app):
     assert dialog.result() == QDialog.DialogCode.Rejected
 
 
+def test_saved_delivery_form_can_be_cleared_and_reopened(app, tmp_path, monkeypatch):
+    from uuid import uuid4
+    from src.desktop_v2.person_edit import PersonProfileEditController
+    from src.domain.revisions import RevisionActor
+    from src.domain.roster import Household, HouseholdDeliverySetting, HouseholdMembership, Meal, RosterSnapshot
+    from src.storage.database_session import DatabaseSession
+    from tests.test_delivery_routing import initialize
+
+    person = Person(PERSON_ID, PersonProfile("홍길동"))
+    household = Household(uuid4(), (HouseholdDeliverySetting(Meal.DINNER, form="가구 도시락"),))
+    roster = RosterSnapshot(
+        uuid4(), persons=(person,), households=(household,),
+        memberships=(HouseholdMembership(PERSON_ID, household.household_id),),
+    )
+    path = tmp_path / "delivery.sqlite3"
+    with DatabaseSession.create(path, "password") as session:
+        initialize(session, roster)
+
+    def save_form(previous, value):
+        def edit(dialog):
+            field = dialog._delivery_forms[Meal.DINNER].lineEdit()
+            assert field.text() == previous
+            field.setText(value)
+            assert dialog._save_button.isEnabled()
+            dialog._save_button.click()
+            return dialog.result()
+
+        monkeypatch.setattr(PersonProfileEditDialog, "exec", edit)
+        with DatabaseSession.open(path, "password") as session:
+            controller = PersonProfileEditController(
+                session, actor_provider=lambda: RevisionActor("tester", "test"),
+            )
+            assert controller.run_delivery_settings(PERSON_ID).completed
+
+    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, message: pytest.fail(message))
+    save_form("가구 도시락", "BOX")
+    save_form("BOX", "")
+    with DatabaseSession.open(path, "password") as session:
+        saved = session.database.current_roster()
+        assert saved.person(PERSON_ID).delivery_settings == ()
+        assert saved.delivery_settings_for(PERSON_ID, on=date.today()) == ()
+        assert saved.households == (household,)
+
+
 def test_delivery_editor_maps_service_days_to_physical_days_and_resets(app):
     from src.domain.roster import HouseholdDeliverySetting, Meal
 

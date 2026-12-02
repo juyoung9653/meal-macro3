@@ -2,6 +2,7 @@
 
 from datetime import date
 from dataclasses import replace
+from unicodedata import normalize
 from uuid import UUID
 
 import pytest
@@ -274,6 +275,24 @@ def test_identity_and_profile_comparison_ignore_whitespace():
     assert staged.disposition is ReconciliationDisposition.MATCHED
     assert staged.matched_person_id == PERSON_ID
     assert staged.profile_differences == ()
+
+
+def test_composed_import_matches_existing_decomposed_name_and_preserves_its_spelling():
+    from src.importing.values import import_value_rows
+
+    roster = _roster()
+    person = roster.person(PERSON_ID)
+    old_name = normalize("NFD", person.profile.name)
+    roster = replace(roster, persons=(replace(person, profile=replace(person.profile, name=old_name)),))
+    observation = _observation(mobile_phone=None)
+    plan = stage_reconciliation(roster, (observation,), effective_on=EFFECTIVE_ON)
+    staged = plan.staged_people[0]
+    assert staged.matched_person_id == PERSON_ID
+    assert not any(difference.field is ProfileField.NAME for difference in staged.profile_differences)
+    result = apply_reconciliation(roster, plan, new_revision_id=NEW_REVISION_ID)
+    assert len(result.snapshot.persons) == 1
+    assert result.snapshot.person(PERSON_ID).profile.name == old_name
+    assert not any(row.field == "name" for row in import_value_rows(roster, result, plan))
 
 
 def test_same_name_mobile_matches_despite_different_birth():

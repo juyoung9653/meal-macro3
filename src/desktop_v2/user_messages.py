@@ -93,6 +93,10 @@ def user_error(error: BaseException | str | None) -> str:
                 "운영 파일과 함께 받은 비밀번호 정보 파일을 다시 복사하거나 정상 백업으로 복원해주세요.")
     if kind in {"BackupFormatError", "BackupIntegrityError"}:
         return "선택한 백업 파일의 형식이나 내용에 문제가 있어 복원하지 못했습니다. 다른 정상 백업 파일을 선택해주세요."
+    if kind == "ReplicaHistoryConflictError":
+        return "다른 운영 파일에서 사용 중이거나 기록이 갈라진 백업입니다. 이 운영 파일에서 사용할 다른 자동 백업 폴더를 선택해주세요."
+    if kind == "ReplicaCredentialsMissingError":
+        return "백업의 비밀번호 정보 파일이 없습니다. 함께 보관한 두 파일을 같은 폴더에 넣거나 새 자동 백업 폴더를 선택해주세요."
     if kind == "BackupRestoreConflictError":
         return "복원할 위치에 기존 파일이 있습니다. 다른 파일 이름을 선택해주세요."
     if kind == "CredentialNotFoundError":

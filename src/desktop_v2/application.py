@@ -288,15 +288,13 @@ class DesktopStartupController:
                 )
                 return DesktopStartupOutcome(status)
             roster = outcome.roster
-            if roster is not None:
+            if roster is not None and roster.persons:
                 preparation = self._startup_task_runner(
                     lambda: self._prepare_startup(session, roster),
                     message="가져온 명단과 변경 이력을 읽고 운영 화면을 준비하는 중입니다.",
                     parent=parent,
                 )
-        else:
-            roster = preparation.roster
-        if roster is None or not roster.persons:
+        if preparation is None:
             session.close()
             self._message_box.critical(
                 parent,
@@ -305,6 +303,7 @@ class DesktopStartupController:
             )
             return DesktopStartupOutcome(StartupStatus.ONBOARDING_PENDING)
 
+        roster = preparation.roster
         histories = preparation.histories
         window = self._roster_window_type(
             roster,
@@ -657,12 +656,12 @@ class DesktopStartupController:
             dialog = create_person_history_dialog(session, person, meal, parent)
             dialog.meal_history_details_requested.connect(lambda target: launch(
                 self._run_meal_history_details, session, parent, target,
-                dialog.expected_revision_id, source_dialog=dialog))
+                dialog.expected_revision_id, source_dialog=dialog, workflow_context=dialog))
             signal = getattr(dialog, "meal_history_cancel_requested", None)
             if signal is not None:
                 signal.connect(lambda target: launch(
                     self._run_meal_history_cancel, session, parent, target,
-                    dialog.expected_revision_id, source_dialog=dialog,
+                    dialog.expected_revision_id, source_dialog=dialog, workflow_context=dialog,
                 ))
             return dialog
         except Exception as error:
@@ -690,8 +689,11 @@ class DesktopStartupController:
     @dialog_workflow
     def _run_meal_history_details(self, session, window, target, expected_revision_id, *, source_dialog=None):
         from .meal_history_details import MealHistoryDetailsController
-        roster = yield from invoke(MealHistoryDetailsController(session).run, target, expected_revision_id,
-                                   parent=source_dialog if source_dialog is not None else window)
+        roster = yield from invoke(
+            MealHistoryDetailsController(session).run, target, expected_revision_id,
+            parent=source_dialog if source_dialog is not None else window,
+            refresh_selected_record=source_dialog is not None,
+        )
         if roster is not None:
             self._replace_roster_if_changed(session, window, roster)
             if source_dialog is not None:
@@ -742,7 +744,8 @@ class DesktopStartupController:
         dialog.export_requested.connect(lambda snapshot: launch(
             self._run_current_sheet_export, session, window, snapshot, parent=dialog))
         dialog.history.details_edit_requested.connect(lambda target, revision: launch(
-            self._run_meal_history_details, session, window, target, revision, source_dialog=dialog))
+            self._run_meal_history_details, session, window, target, revision,
+            source_dialog=dialog, workflow_context=dialog))
         yield DialogRequest(dialog)
 
     @dialog_workflow
@@ -782,7 +785,8 @@ class DesktopStartupController:
 
         dialog = MonthlyMealHistoryDialog(window.table_model.service_day, load, parent=window)
         dialog.details_edit_requested.connect(lambda target, revision: launch(
-            self._run_meal_history_details, session, window, target, revision, source_dialog=dialog))
+            self._run_meal_history_details, session, window, target, revision,
+            source_dialog=dialog, workflow_context=dialog))
         yield DialogRequest(dialog)
 
     @dialog_workflow
@@ -1137,7 +1141,7 @@ class DesktopStartupController:
             return
         if hub.selected_action is SettingsAction.JUSO_KEY:
             from .old_address import JusoKeyDialog
-            yield DialogRequest(JusoKeyDialog(parent=window))
+            yield DialogRequest(JusoKeyDialog(session, parent=window))
             return
         if hub.selected_action is SettingsAction.OLD_ADDRESS:
             from .old_address import OldAddressController

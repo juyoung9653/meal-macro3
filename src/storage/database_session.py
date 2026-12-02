@@ -11,6 +11,7 @@ from src.domain.documents import DocumentRun
 from src.domain.revisions import RevisionRecord
 
 from .database_backup import (
+    DatabaseBackupService,
     BackupPasswordRotation,
     BackupRecord,
     restore_backup_with_recovery_password,
@@ -317,6 +318,11 @@ class DatabaseSession:
         self._database.append_document_run(run)
         return self.try_backup_now()
 
+    def set_juso_api_key(self, value: str | None, *, expected: str | None) -> AutomaticBackupResult:
+        if self.database.set_juso_api_key(value, expected=expected):
+            return self.try_backup_now()
+        return AutomaticBackupResult()
+
     def backup_now(self) -> ReplicaBackupRecord:
         self._require_open()
         if self._backup_service is None:
@@ -391,22 +397,28 @@ class DatabaseSession:
         )
         rotation = None
         rotation_error = None
-        if self._backup_service is not None:
+        if self._backup_service is None:
+            return AutomaticBackupResult()
+        # Legacy archives have individual credentials. The current replica
+        # publishes the new credentials as part of a successful backup.
+        if isinstance(self._backup_service, DatabaseBackupService):
             try:
                 rotation = self._backup_service.rotate_passwords(
                     current.database_id, self._key_bytes(), new_password,
                 )
             except Exception as error:
                 rotation_error = error
-        if self._backup_service is None:
-            return AutomaticBackupResult()
         try:
             record = self._backup_service.create_backup(
                 self._database, self._credentials, self._key_bytes(), prune=False,
             )
+            if isinstance(record, ReplicaBackupRecord):
+                rotation = BackupPasswordRotation(updated=(record.path,))
             self._backup_diagnostics.succeeded()
             return AutomaticBackupResult(record=record, rotation=rotation, rotation_error=rotation_error)
         except Exception as error:
+            if isinstance(self._backup_service, DatabaseReplicaService):
+                rotation_error = error
             log_path = self._backup_diagnostics.failed(error, self.backup_directory)
             return AutomaticBackupResult(error=error, rotation=rotation, rotation_error=rotation_error, log_path=log_path)
 

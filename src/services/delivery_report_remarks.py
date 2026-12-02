@@ -12,6 +12,7 @@ from uuid import UUID
 
 from src.domain.delivery_routing import RoutingState
 from src.domain.entitlements import PhysicalShipment
+from src.domain.meal_status_projection import delivery_status_on
 from src.domain.roster import Meal, RosterSnapshot
 from src.domain.status import MealStatus, StatusHistory, weekday_suffix
 
@@ -72,7 +73,7 @@ def build_status_remarks(
 ) -> Mapping[str, str]:
     if actions is None:
         actions = status_remark_actions(roster, histories, day, meal, shipments, allowed_forms)
-    grouped = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    grouped = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for person_id, action in actions.items():
         person = roster.person(person_id)
         view = routing.resolve(roster, person_id, day)
@@ -81,7 +82,7 @@ def build_status_remarks(
         if area == "위례동":
             address = " ".join(value for value in (view.road_address, view.detail_address) if value)
             area = _address_key(address) or area
-        grouped[driver][action][area].add(person.profile.name)
+        grouped[driver][action][area].append(person.profile.name)
     return {
         driver: "\n".join(
             f"{action}\n" + ", ".join(
@@ -190,9 +191,12 @@ def build_additional_remarks(roster, routing, histories, day, meal, presences, o
                       delivery_settings=presence.form)
         values.update({f"custom:{key}": value for key, value in profile.custom_values.items()})
         for status_meal in Meal:
+            key = f"status:{status_meal.name.lower()}"
+            if key not in options.columns:
+                continue
             history = histories.get((person.person_id, status_meal))
-            values[f"status:{status_meal.name.lower()}"] = (
-                history.status_on(day).value if history is not None
+            values[key] = (
+                delivery_status_on(roster, history, person.person_id, status_meal, day).value if history is not None
                 and status_meal in roster.meals_for(person.person_id, on=day) else "-"
             )
         for key in options.columns:

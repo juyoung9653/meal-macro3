@@ -212,3 +212,10 @@ def test_backup_integrity_error_keeps_backup_context():
     message = user_error(BackupIntegrityError("백업 무결성 검사 실패"))
     assert "선택한 백업 파일" in message
     assert "다른 정상 백업" in message
+
+
+def test_replica_conflict_explains_how_to_keep_both_histories():
+    from src.storage.database_replica import ReplicaCredentialsMissingError, ReplicaHistoryConflictError
+
+    assert "다른 자동 백업 폴더" in user_error(ReplicaHistoryConflictError("different history"))
+    assert "비밀번호 정보 파일" in user_error(ReplicaCredentialsMissingError("missing manifest"))

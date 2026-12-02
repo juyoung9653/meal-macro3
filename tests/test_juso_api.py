@@ -193,6 +193,28 @@ def test_no_result_is_an_address_level_failure():
         client_for(opener).lookup("서울특별시 없는로 999")
 
 
+@pytest.mark.parametrize("numbers", [("10", "100"), ("10",), ("1-1",)])
+def test_wrong_building_number_cannot_be_selected(numbers):
+    matches = [candidate(f"경기도 성남시 가상로 {number}", f"가상동 {number}") for number in numbers]
+    with pytest.raises(AddressNotFoundError):
+        client_for(FakeOpener(response(*matches))).lookup("경기도 성남시 가상로 1")
+
+
+def test_direct_lookup_preserves_each_unit_in_its_own_result():
+    base = "경기도 성남시 가상로 1"
+    opener = FakeOpener(response(candidate(base, "가상동 10")))
+    client = client_for(opener)
+    assert client.lookup(base + ", 101호").jibun_address == "가상동 10, 101호"
+    assert client.lookup(base + ", 102호").jibun_address == "가상동 10, 102호"
+    assert client.lookup(base).jibun_address == "가상동 10"
+
+
+def test_omitted_search_results_cannot_prove_a_partial_match_is_unique():
+    opener = FakeOpener(response(candidate("경기도 성남시 분당구 가상로 1", "가상동 10"), total=25))
+    with pytest.raises(AmbiguousAddressError):
+        client_for(opener).lookup("가상로 1")
+
+
 def test_no_result_retries_before_comma_and_restores_detail_suffix():
     opener = FakeOpener(
         response(),

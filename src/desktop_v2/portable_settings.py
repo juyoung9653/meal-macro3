@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -11,6 +12,8 @@ from src.storage.file_lock import ExclusiveFileLock
 ORGANIZATION = "분당구"
 APPLICATION = "급식 배송 운영 SQLite v2"
 PATH_KEYS = ("storage/database_path", "storage/backup_directory", "documents/output_directory")
+_SAVE_ERROR = ("공통 설정을 저장하지 못했습니다. 설정 파일을 사용하는 창을 닫고 "
+               "폴더 연결과 쓰기 권한을 확인한 뒤 다시 시도해주세요.")
 
 
 def application_directory() -> Path:
@@ -35,47 +38,72 @@ class DesktopStorageSettings:
                  app_lock: ExclusiveFileLock | None = None) -> None:
         self.base_directory = Path(base_directory or application_directory()).resolve()
         self.portable = settings is None
+        self._settings = settings
         if settings is not None:
-            self._settings = settings
             return
         path = self.base_directory / "data" / "settings.ini"
+        self._portable_path = path
         # Only this executable folder owns the shared paths. Missing settings
         # start fresh; never read paths from the Windows registry.
         if not path.exists():
             if app_lock is None or not app_lock.acquired or app_lock.path != path.parent / "app.lock":
                 raise OSError("공통 설정을 초기화하려면 프로그램 잠금이 필요합니다.")
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._initialize(path, {"portable/initialized": True})
-        self._settings = QSettings(str(path), QSettings.Format.IniFormat)
-        self._settings.sync()
-        if self._settings.status() != QSettings.Status.NoError:
-            raise OSError("공통 설정 파일을 읽을 수 없습니다. 연결과 권한을 확인해주세요.")
+            self._portable_values = self._write_portable(path, {"portable/initialized": True}, initialize=True)
+        else:
+            self._portable_values = self._ini_values(QSettings(str(path), QSettings.Format.IniFormat))
 
     @staticmethod
-    def _initialize(path: Path, values: dict[str, object]) -> None:
-        # Publish a complete INI only. A failed first write must not leave a
-        # partial settings file that would prevent a clean retry next time.
-        descriptor, name = tempfile.mkstemp(prefix=".settings-", suffix=".ini", dir=path.parent)
-        os.close(descriptor)
-        temporary = None
+    def _ini_values(settings: QSettings) -> dict[str, object]:
+        settings.sync()
+        values = {key: settings.value(key) for key in settings.allKeys()}
+        if settings.status() != QSettings.Status.NoError:
+            raise OSError("공통 설정 파일을 읽을 수 없습니다. 연결과 권한을 확인해주세요.")
+        return values
+
+    @classmethod
+    def _write_portable(
+        cls, path: Path, values: dict[str, object], *, initialize: bool = False,
+    ) -> dict[str, object]:
+        # A failed QSettings sync keeps both its error status and pending
+        # changes. Keep all writes off the live file until they can be published.
+        error_message = (
+            "공통 설정을 초기화하지 못했습니다. 연결과 쓰기 권한을 확인해주세요."
+            if initialize else _SAVE_ERROR
+        )
         try:
-            temporary = QSettings(name, QSettings.Format.IniFormat)
-            for key, value in values.items():
-                temporary.setValue(key, value)
-            temporary.sync()
-            if temporary.status() != QSettings.Status.NoError:
-                raise OSError("공통 설정을 초기화하지 못했습니다. 연결과 쓰기 권한을 확인해주세요.")
-            temporary = None  # Dispose QSettings before publishing/deleting its file.
-            if os.name == "nt":
-                os.rename(name, path)  # Windows rename refuses an existing target.
-            else:
-                os.link(name, path)  # Publish without replacing another file.
-        finally:
+            descriptor, name = tempfile.mkstemp(prefix=".settings-", suffix=".ini", dir=path.parent)
+            staged = Path(name)
             temporary = None
-            Path(name).unlink(missing_ok=True)
+            try:
+                os.close(descriptor)
+                if not initialize:
+                    shutil.copyfile(path, staged)
+                temporary = QSettings(name, QSettings.Format.IniFormat)
+                for key, value in values.items():
+                    temporary.setValue(key, value)
+                saved = cls._ini_values(temporary)
+                temporary = None  # Dispose QSettings before moving/deleting its file.
+                if not initialize:
+                    os.replace(staged, path)
+                elif os.name == "nt":
+                    os.rename(staged, path)  # Windows rename refuses an existing target.
+                else:
+                    os.link(staged, path)  # Publish without replacing another file.
+                return saved
+            finally:
+                temporary = None
+                staged.unlink(missing_ok=True)
+        except OSError as error:
+            raise OSError(error_message) from error
+
+    def _value(self, key: str, default: object) -> object:
+        if self._settings is not None:
+            return self._settings.value(key, default)
+        return self._portable_values.get(key, default)
 
     def _path(self, key: str) -> Path | None:
-        value = self._settings.value(key, "")
+        value = self._value(key, "")
         if not isinstance(value, str) or not value.strip():
             return None
         path = Path(value)
@@ -104,13 +132,16 @@ class DesktopStorageSettings:
         return self._path(PATH_KEYS[2])
 
     def _save(self, values: dict[str, object]) -> None:
+        if self._settings is None:
+            self._portable_values = self._write_portable(self._portable_path, values)
+            return
         previous = {key: (self._settings.contains(key), self._settings.value(key)) for key in values}
         try:
             for key, value in values.items():
                 self._settings.setValue(key, value)
             self._settings.sync()
             if self._settings.status() != QSettings.Status.NoError:
-                raise OSError("공통 경로 설정을 저장하지 못했습니다. 폴더 연결과 쓰기 권한을 확인해주세요.")
+                raise OSError(_SAVE_ERROR)
         except Exception:
             for key, (existed, value) in previous.items():
                 if existed:
@@ -135,7 +166,7 @@ class DesktopStorageSettings:
 
     @property
     def output_retention_months(self) -> int:
-        value = self._settings.value("documents/output_retention_months", 1)
+        value = self._value("documents/output_retention_months", 1)
         try:
             months = int(value)
         except (TypeError, ValueError):

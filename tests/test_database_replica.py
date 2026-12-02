@@ -1,6 +1,7 @@
 """Production replica backup: bounded writes, catch-up and independent recovery."""
 from dataclasses import replace
 import json
+from shutil import copy2
 from uuid import uuid4
 
 import pytest
@@ -186,6 +187,65 @@ def test_document_history_and_user_layout_are_in_independent_backup(tmp_path):
     with DatabaseSession.restore_and_open_with_user_password(backup.path, tmp_path / "restored.sqlite3", "password") as restored:
         assert restored.database.document_run(_document_run().run_id) == _document_run()
         assert restored.database.user_view_layouts() == expected_layouts
+
+
+def test_diverged_document_history_preserves_shared_backup_and_password(tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    older = tmp_path / "older.mealreplica"
+    source = tmp_path / "source.sqlite3"
+    roster = _roster_snapshot(uuid4())
+    with DatabaseSession.create(source, "original", backup_directory=folder) as session:
+        shared = session.append_revision(_roster_record(roster)).record.path
+        copy2(shared, older)
+        copy2(credential_path_for(shared), credential_path_for(older))
+        metadata = session.database.latest_revision().metadata
+        run = replace(_document_run(), source_revision_id=metadata.revision_id,
+                      source_revision_display_code=metadata.display_code)
+        assert session.append_document_run(run).succeeded
+    sidecar = credential_path_for(shared)
+    before = shared.read_bytes(), sidecar.read_bytes()
+    with DatabaseSession.restore_and_open_with_user_password(
+        older, tmp_path / "copy.sqlite3", "original", backup_directory=folder,
+    ) as branch:
+        # Older installations did not distinguish the original from its copies.
+        branch._credentials = replace(branch.credentials, restored_copy_id=None)
+        branch.credentials.replace_file()
+        updated = change(roster, 1)
+        assert isinstance(branch.append_revision(_roster_record(updated, before=roster)).error, DatabaseIntegrityError)
+        assert branch.database.current_roster() == updated
+        assert branch.change_user_password("original", "copy-password").error is not None
+    assert (shared.read_bytes(), sidecar.read_bytes()) == before
+    with DatabaseSession.restore_and_open_with_user_password(shared, tmp_path / "verified.sqlite3", "original") as restored:
+        assert restored.database.current_roster() == roster
+        assert restored.database.document_run(run.run_id) == run
+    with DatabaseSession.open(source, "original", backup_directory=folder) as original:
+        assert original.try_backup_now().succeeded
+
+
+def test_restored_copy_cannot_overwrite_settings_even_with_identical_history(tmp_path):
+    shared, separate = tmp_path / "shared", tmp_path / "separate"
+    shared.mkdir()
+    separate.mkdir()
+    with DatabaseSession.create(tmp_path / "main.sqlite3", "old", backup_directory=shared) as source:
+        backup = source.backup_now().path
+        with DatabaseSession.restore_and_open_with_user_password(
+            backup, tmp_path / "copy.sqlite3", "old", backup_directory=shared
+        ) as copy:
+            assert source.set_juso_api_key("sample", expected=None).succeeded
+            assert source.change_user_password("old", "new").succeeded
+            before = backup.read_bytes(), credential_path_for(backup).read_bytes()
+            assert copy.try_backup_now().error is not None
+            assert (backup.read_bytes(), credential_path_for(backup).read_bytes()) == before
+            credential_path_for(backup).unlink()
+            assert copy.try_backup_now().error is not None
+            assert backup.read_bytes() == before[0]
+            assert not credential_path_for(backup).exists()
+            credential_path_for(backup).write_bytes(before[1])
+            copy.activate_backup_directory(copy.prepare_backup_directory(separate))
+            assert copy.try_backup_now().succeeded
+    with DatabaseSession.restore_and_open_with_user_password(backup, tmp_path / "verified.sqlite3", "new") as restored:
+        assert restored.database.juso_api_key() == "sample"
 
 
 def test_password_rotation_changes_one_replica_and_retains_recovery(tmp_path):

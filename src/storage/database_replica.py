@@ -24,6 +24,14 @@ class _RestoreReplayError(Exception):
     """A committed restore could not be replayed into the replica."""
 
 
+class ReplicaHistoryConflictError(DatabaseIntegrityError):
+    """The selected replica already contains a different source's history."""
+
+
+class ReplicaCredentialsMissingError(DatabaseIntegrityError):
+    """An existing backup cannot be identified without its paired sidecar."""
+
+
 @dataclass(frozen=True)
 class ReplicaBackupRecord:
     path: Path
@@ -127,17 +135,28 @@ class DatabaseReplicaService:
                 if self._replica is not None and (self._replica.path != path or not path.exists()
                         or self._file_identity != self._identity(path)):
                     self.clear_cache()
+                manifest_exists = credential_path_for(path).exists()
+                if path.exists() and not manifest_exists:
+                    raise ReplicaCredentialsMissingError("기존 백업의 비밀번호 정보 파일이 없습니다.")
+                if manifest_exists:
+                    document = _read_manifest(path, database_key)
+                    if document["database_id"] != str(credentials.database_id):
+                        raise DatabaseIntegrityError("백업 DB 식별자가 원본과 다릅니다.")
+                    copy_id = str(credentials.restored_copy_id) if credentials.restored_copy_id else None
+                    # A move can take over exactly the backup verified during
+                    # relocation. Later backups belong to the new operating file.
+                    if (document.get("restored_copy_id") != copy_id and
+                            credentials.relocation_backup_signature != _signature(document, database_key)):
+                        raise ReplicaHistoryConflictError("다른 운영 파일이 사용하는 자동 백업입니다.")
                 if not path.exists():
                     with tempfile.TemporaryDirectory(prefix=".replica-", dir=self.directory) as folder:
                         staged = Path(folder) / path.name
                         database.backup_to(staged, database_key)
-                        # Existing backups are not touched until this copy and its
-                        # credentials have been published and checked.
+                        if not manifest_exists:
+                            _write_manifest(staged, database, credentials, database_key, timestamp)
+                            _read_manifest(staged, database_key)
+                            os.replace(credential_path_for(staged), credential_path_for(path))
                         os.replace(staged, path)
-                if credential_path_for(path).exists():
-                    document = _read_manifest(path, database_key)
-                    if document["database_id"] != str(credentials.database_id):
-                        raise DatabaseIntegrityError("백업 DB 식별자가 원본과 다릅니다.")
                 if self._replica is None:
                     self._replica = EncryptedDatabase.open(path, database_key)
                 replica = self._replica
@@ -166,7 +185,7 @@ class DatabaseReplicaService:
                 raise
             finally:
                 source.execute("ROLLBACK")
-        if prune and credentials.database_id not in self._cleaned:
+        if prune and credentials.restored_copy_id is None and credentials.database_id not in self._cleaned:
             self._remove_legacy(credentials.database_id, database)
         return result
 
@@ -174,10 +193,16 @@ class DatabaseReplicaService:
     def _sync(source, replica):
         origin, target = source._require_connection(), replica._require_connection()
         head = target.execute("SELECT sequence, revision_id FROM revision ORDER BY sequence DESC LIMIT 1").fetchone()
-        sequence, head_id = head if head else (0, None)
-        if head and origin.execute("SELECT revision_id FROM revision WHERE sequence=?", (sequence,)).fetchone() != (head_id,):
-            raise DatabaseIntegrityError("백업 DB와 원본의 변경 이력이 갈라졌습니다. 다른 백업 폴더를 선택해주세요.")
-        for (revision_id,) in tuple(origin.execute("SELECT revision_id FROM revision WHERE sequence>? ORDER BY sequence", (sequence,))):
+        revision_sequence, head_id = head if head else (0, None)
+        if head and origin.execute("SELECT revision_id FROM revision WHERE sequence=?", (revision_sequence,)).fetchone() != (head_id,):
+            raise ReplicaHistoryConflictError("백업 DB와 원본의 변경 이력이 갈라졌습니다.")
+        # A restored copy can share the same roster revision and still lack a
+        # document written by the original. Check both before any replay.
+        run_head = target.execute("SELECT sequence, run_id FROM document_run ORDER BY sequence DESC LIMIT 1").fetchone()
+        run_sequence, run_id = run_head if run_head else (0, None)
+        if run_head and origin.execute("SELECT run_id FROM document_run WHERE sequence=?", (run_sequence,)).fetchone() != (run_id,):
+            raise ReplicaHistoryConflictError("백업 DB와 원본의 문서 생성 이력이 다릅니다.")
+        for (revision_id,) in tuple(origin.execute("SELECT revision_id FROM revision WHERE sequence>? ORDER BY sequence", (revision_sequence,))):
             record = source.revision(UUID(revision_id))
             try:
                 replica.append_revision(replace(record, metadata=replace(record.metadata, display_code=None)), replay=True)
@@ -187,15 +212,18 @@ class DatabaseReplicaService:
                 raise
             if replica.revision(record.metadata.revision_id) != record:
                 raise DatabaseIntegrityError("새 변경 기록이 백업 DB에 정확히 반영되지 않았습니다.")
-        head = target.execute("SELECT sequence, run_id FROM document_run ORDER BY sequence DESC LIMIT 1").fetchone()
-        sequence, run_id = head if head else (0, None)
-        if head and origin.execute("SELECT run_id FROM document_run WHERE sequence=?", (sequence,)).fetchone() != (run_id,):
-            raise DatabaseIntegrityError("백업 DB와 원본의 문서 생성 이력이 다릅니다.")
-        for (run_id,) in tuple(origin.execute("SELECT run_id FROM document_run WHERE sequence>? ORDER BY sequence", (sequence,))):
+        for (run_id,) in tuple(origin.execute("SELECT run_id FROM document_run WHERE sequence>? ORDER BY sequence", (run_sequence,))):
             run = source.document_run(UUID(run_id))
             replica.append_document_run(run)
             if replica.document_run(run.run_id) != run:
                 raise DatabaseIntegrityError("문서 생성 기록이 백업 DB에 정확히 반영되지 않았습니다.")
+        # This shared setting can change without a new roster revision.
+        key = source.juso_api_key()
+        previous = replica.juso_api_key()
+        if previous != key:
+            replica.set_juso_api_key(key, expected=previous)
+            if replica.juso_api_key() != key:
+                raise DatabaseIntegrityError("주소 API 키 변경이 백업에 반영되지 않았습니다.")
         # Appearance is a small per-user table, separate from immutable revisions.
         columns = "actor_sid, actor_username, computer_name, updated_at, layout_json"
         rows = tuple(origin.execute(f"SELECT {columns} FROM user_view_layout ORDER BY actor_sid"))
@@ -225,22 +253,8 @@ class DatabaseReplicaService:
         if not failed:
             self._cleaned.add(database_id)
 
-    def rotate_passwords(self, database_id, database_key, new_password):
-        from .database_backup import BackupPasswordRotation
-        path = self.directory / f"{database_id}{REPLICA_EXTENSION}"
-        if not path.exists():
-            return BackupPasswordRotation()
-        with database_lock(path):
-            document = _read_manifest(path, database_key)
-            credentials = DatabaseCredentials.from_bytes(_canonical(document)).with_user_password(database_key, new_password)
-            updated = json.loads(credentials.to_bytes())
-            updated["replica"] = document["replica"]
-            updated["replica_hmac"] = _signature(updated, database_key)
-            _write_file(credential_path_for(path), _canonical(updated), replace_existing=True)
-        return BackupPasswordRotation(updated=(path,))
 
-
-def restore_replica(path, destination, password, *, use_recovery=False, new_user_password=None, _lock=None):
+def restore_replica(path, destination, password, *, use_recovery=False, new_user_password=None, _lock=None, relocating=False):
     from .database_backup import BackupRestoreConflictError
     path, destination = Path(path).resolve(), Path(destination).resolve()
     owned = _lock is None
@@ -265,6 +279,8 @@ def restore_replica(path, destination, password, *, use_recovery=False, new_user
                     backup.backup_to(staged, key)
                 if destination.exists() or credential_path_for(destination).exists():
                     raise BackupRestoreConflictError("복원할 위치에 파일이 이미 있습니다.")
+                signature = _signature(document, key) if relocating else None
+                credentials = credentials.for_restored_copy(relocation_backup_signature=signature)
                 credentials.with_path(credential_path_for(destination)).write_new()
                 installed_credentials = True
                 os.replace(staged, destination)

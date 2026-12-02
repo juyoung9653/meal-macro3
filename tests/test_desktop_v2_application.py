@@ -17,13 +17,14 @@ import openpyxl
 import pytest
 import src.desktop_v2.import_controller as import_controller_module
 from PySide6.QtWidgets import QApplication, QDialog
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, QSettings
 from openpyxl.worksheet.table import Table
 
 from src.desktop_v2.application import (
     DesktopStartupController,
     StartupStatus,
 )
+from src.desktop_v2.database_access import LoginDialog
 from src.desktop_v2.document_hub import DocumentAction
 from src.desktop_v2.document_completion import GeneratedDocumentResult
 from src.desktop_v2.document_meal import DocumentMealSelection
@@ -49,6 +50,10 @@ from src.desktop_v2.school_calendar_edit import (
     SchoolCalendarEditOutcome,
     SchoolCalendarEditStatus,
 )
+from src.desktop_v2.portable_settings import DesktopStorageSettings
+from src.desktop_v2.revision_history import GlobalRevisionHistoryDialog
+from src.desktop_v2.roster_row_edit import RosterRowEditController
+from src.desktop_v2.roster_window import RosterWindow
 from src.desktop_v2.settings_hub import SettingsAction
 from src.domain.meal_status_changes import build_meal_status_revision
 from src.domain.roster import (
@@ -910,6 +915,66 @@ def test_startup_cancel_does_not_construct_or_show_blank_roster(
     assert outcome.session is None
     with pytest.raises(RuntimeError, match="닫혔습니다"):
         _ = session.database
+
+
+def test_startup_reopens_roster_after_deleting_last_person(app, tmp_path):
+    _Messages.reset()
+    actor = RevisionActor("tester", "S-1-5-21-test")
+    with _session(tmp_path) as session:
+        path = session.path
+        imported = GuidedInitialImportController(
+            session,
+            wizard_type=_wizard_type(_selection(tmp_path)),
+            review_type=_AcceptedReview,
+            actor_provider=lambda: actor,
+            message_box=_Messages,
+        ).run()
+        assert tuple(person.person_id for person in imported.roster.persons) == (PERSON_ID,)
+        deleted = RosterRowEditController(
+            session,
+            delete_dialog_type=lambda *_: SimpleNamespace(exec=lambda: QDialog.DialogCode.Accepted),
+            actor_provider=lambda: actor,
+            message_box=_Messages,
+        ).delete(PERSON_ID)
+        assert deleted.completed and deleted.roster.persons == ()
+
+    settings = DesktopStorageSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    settings.save_paths(path, tmp_path / "backups")
+    view_settings = QSettings(str(tmp_path / "view.ini"), QSettings.IniFormat)
+
+    class SavedLogin(LoginDialog):
+        def exec(self):
+            self.password_edit.setText("user-password")
+            self.submit_button.click()
+            return self.result()
+
+    def unexpected_import(*_args):
+        pytest.fail("A saved roster must not enter initial Excel import.")
+
+    controller = DesktopStartupController(
+        settings=settings,
+        login_dialog_type=SavedLogin,
+        guided_controller_type=unexpected_import,
+        roster_window_type=lambda *args, **kwargs: RosterWindow(
+            *args, **kwargs, column_settings=view_settings, inactive_settings=view_settings,
+        ),
+        message_box=_Messages,
+    )
+    outcome = controller.start()
+    try:
+        assert outcome.ready, _Messages.critical_calls
+        window = outcome.window
+        assert window.roster.revision_id == deleted.roster.revision_id
+        assert window.roster.persons == ()
+        window.revision_history_requested.emit()
+        history = window.findChild(GlobalRevisionHistoryDialog)
+        assert history is not None
+        assert history._summary_proxy.rowCount() == 2
+        assert history._restore_button.isEnabled()
+        history.close()
+        assert not _Messages.critical_calls
+    finally:
+        outcome.close()
 
 
 def test_startup_builds_roster_window_only_after_guided_import_completes(

@@ -8,6 +8,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
+from unicodedata import normalize
 from uuid import UUID
 
 from src.domain.roster import DeliveryAssignment, Meal, PersonProfile, normalize_phone
@@ -530,6 +531,8 @@ class PersonObservation:
                 if base is None or value is not None
             }
         )
+        if base is not None and normalize("NFC", base.name) == normalize("NFC", self.name):
+            values[ProfileField.NAME.value] = base.name
         custom_values = {} if base is None else dict(base.custom_values)
         custom_values.update({
             key: value for key, value in self.custom_values.items()

@@ -672,6 +672,7 @@ def restore_backup_with_user_password(
     user_password: str,
     *,
     _lock: ExclusiveFileLock | None = None,
+    relocating: bool = False,
 ) -> Path:
     return _restore_backup(
         backup_path,
@@ -680,6 +681,7 @@ def restore_backup_with_user_password(
         new_user_password=None,
         _lock=_lock,
         use_recovery=False,
+        relocating=relocating,
     )
 
 
@@ -713,11 +715,12 @@ def _restore_backup(
     new_user_password: str | None,
     use_recovery: bool,
     _lock: ExclusiveFileLock | None = None,
+    relocating: bool = False,
 ) -> Path:
     from .database_replica import REPLICA_EXTENSION, restore_replica
     if Path(backup_path).suffix.casefold() == REPLICA_EXTENSION:
         return restore_replica(backup_path, destination_database_path, password,
-            use_recovery=use_recovery, new_user_password=new_user_password, _lock=_lock)
+            use_recovery=use_recovery, new_user_password=new_user_password, _lock=_lock, relocating=relocating)
     owned = _lock is None
     lock = _lock if _lock is not None else database_lock(destination_database_path).acquire()
     try:
@@ -759,6 +762,8 @@ def _restore_backup(
                         )
                     if record.format_version == 1:
                         _extract_member(archive, _DATABASE_MEMBER, staged_database)
+                    if not relocating:
+                        credentials = credentials.for_restored_copy()
                     _write_bytes(staged_credentials, credentials.to_bytes())
 
                 if record.format_version == 2:

@@ -61,11 +61,13 @@ class MealHistoryDetailsController:
         self.messages, self.actor_provider = message_box, actor_provider
 
     @dialog_workflow
-    def run(self, target, expected_revision_id, parent=None):
+    def run(self, target, expected_revision_id, parent=None, *, refresh_selected_record=False):
         try:
             def prepare():
                 current = self.session.database.current_roster()
-                if current is None or current.revision_id != expected_revision_id:
+                if current is None:
+                    raise ValueError("현재 명단이 없습니다. 이력 창을 다시 열어주세요.")
+                if not refresh_selected_record and current.revision_id != expected_revision_id:
                     raise RevisionConflictError("이력 조회 이후 명단이 변경되었습니다.")
                 snapshot = self.session.database.snapshot(current.revision_id)
                 revisions = load_revision_chain(self.session.database, current.revision_id)
@@ -73,7 +75,7 @@ class MealHistoryDetailsController:
                              for pid, entries in build_meal_history_entries_by_person(revisions).items()
                              for entry in entries}
                 if target not in available:
-                    raise ValueError("선택한 식종 변경 이력이 현재 목록에 없습니다. 이력을 다시 열어주세요.")
+                    raise ValueError("선택한 식종 변경 기록이 현재 이력에 없습니다. 조회 창을 새로고침하거나 다시 열어주세요.")
                 pid, entry = available[target]
                 return current, snapshot, revisions, current.person(pid).profile.name, entry.row
             current, snapshot, revisions, name, row = run_progress_task(
@@ -93,6 +95,9 @@ class MealHistoryDetailsController:
                 if record is None:
                     return None
                 backup = save_revision(self.session, record, parent=dialog)
+            except RevisionConflictError as error:
+                self.messages.warning(dialog, "다른 창에서 자료가 변경되었습니다", user_error(error))
+                continue
             except Exception as error:
                 self.messages.critical(dialog, "접수 경로·비고를 저장하지 못했습니다", user_error(error))
                 continue

@@ -386,9 +386,7 @@ def person_from_state(person_id: UUID, state: Mapping[str, JsonValue]) -> Person
             note=_optional_text_value(state["note"], "비고"),
             custom_values=custom_values,
         ),
-        None if "delivery_settings" not in state else household_from_state(
-            person_id, {"delivery_settings": state["delivery_settings"]}
-        ).delivery_settings,
+        _delivery_settings_from_state(state["delivery_settings"]) if "delivery_settings" in state else None,
         lunch_period,
     )
     _require_canonical(state, _person_state(person), PERSON_KIND)
@@ -400,7 +398,12 @@ def household_from_state(
     state: Mapping[str, JsonValue],
 ) -> Household:
     _require_exact_keys(state, {"delivery_settings"} if state else set(), HOUSEHOLD_KIND)
-    settings = state.get("delivery_settings", [])
+    household = Household(household_id, _delivery_settings_from_state(state.get("delivery_settings", ())))
+    _require_canonical(state, _household_state(household), HOUSEHOLD_KIND)
+    return household
+
+
+def _delivery_settings_from_state(settings: JsonValue) -> tuple[HouseholdDeliverySetting, ...]:
     if not isinstance(settings, (list, tuple)):
         raise ValueError("가구 배송 설정은 목록이어야 합니다.")
     parsed = []
@@ -423,9 +426,7 @@ def household_from_state(
             form=item["form"],
             delivery_weekdays=None if delivery_weekdays is None else tuple(delivery_weekdays),
         ))
-    household = Household(household_id, tuple(parsed))
-    _require_canonical(state, _household_state(household), HOUSEHOLD_KIND)
-    return household
+    return tuple(parsed)
 
 
 def custom_field_from_state(
@@ -635,13 +636,17 @@ def _uuid_set(values: Iterable[UUID], label: str) -> frozenset[UUID]:
 def _household_state(household: Household) -> Mapping[str, JsonValue]:
     if not household.delivery_settings:
         return {}
-    return {"delivery_settings": [
+    return {"delivery_settings": _delivery_settings_state(household.delivery_settings)}
+
+
+def _delivery_settings_state(settings: tuple[HouseholdDeliverySetting, ...]) -> list:
+    return [
         {"meal": item.meal.value,
          "weekdays": None if item.weekdays is None else list(item.weekdays),
          "form": item.form,
          **({"delivery_weekdays": list(item.delivery_weekdays)} if item.delivery_weekdays is not None else {})}
-        for item in household.delivery_settings
-    ]}
+        for item in settings
+    ]
 
 
 def _custom_field_state(
@@ -683,8 +688,7 @@ def _person_state(person: Person) -> Mapping[str, JsonValue]:
                 key=lambda item: str(item[0]),
             )
         },
-        **({"delivery_settings": _household_state(Household(person.person_id, person.delivery_settings))["delivery_settings"]
-            if person.delivery_settings else {"delivery_settings": []}}
+        **({"delivery_settings": _delivery_settings_state(person.delivery_settings)}
            if person.delivery_settings is not None else {}),
     }
 

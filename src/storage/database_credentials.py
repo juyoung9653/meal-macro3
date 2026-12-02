@@ -78,6 +78,8 @@ class DatabaseCredentials:
     user_slot: _WrappedKeySlot
     recovery_slot: _WrappedKeySlot | None
     path: Path | None = None
+    restored_copy_id: UUID | None = None
+    relocation_backup_signature: str | None = None
 
     @classmethod
     def create(
@@ -147,6 +149,13 @@ class DatabaseCredentials:
             ):
                 raise ValueError("format")
             database_id = UUID(_required_text(document, "database_id"))
+            copy_id = UUID(_required_text(document, "restored_copy_id")) if "restored_copy_id" in document else None
+            relocation_signature = document.get("relocation_backup_signature")
+            if relocation_signature is not None and (
+                not isinstance(relocation_signature, str) or len(relocation_signature) != 64
+                or any(char not in "0123456789abcdef" for char in relocation_signature)
+            ):
+                raise ValueError("relocation_backup_signature")
             created_at = datetime.fromisoformat(_required_text(document, "created_at"))
             if created_at.tzinfo is None:
                 raise ValueError("timezone")
@@ -170,6 +179,8 @@ class DatabaseCredentials:
             user_slot=user_slot,
             recovery_slot=recovery_slot,
             path=None if path is None else Path(path).resolve(),
+            restored_copy_id=copy_id,
+            relocation_backup_signature=relocation_signature,
         )
 
     def unlock_user(self, password: str) -> bytes:
@@ -252,6 +263,9 @@ class DatabaseCredentials:
     def with_path(self, path: str | Path) -> DatabaseCredentials:
         return replace(self, path=Path(path).resolve())
 
+    def for_restored_copy(self, *, relocation_backup_signature: str | None = None) -> DatabaseCredentials:
+        return replace(self, restored_copy_id=uuid4(), relocation_backup_signature=relocation_backup_signature)
+
     def to_bytes(self) -> bytes:
         document = {
             "format": _FORMAT,
@@ -262,6 +276,10 @@ class DatabaseCredentials:
                 _USER_SLOT: _slot_document(self.user_slot),
             },
         }
+        if self.restored_copy_id is not None:
+            document["restored_copy_id"] = str(self.restored_copy_id)
+        if self.relocation_backup_signature is not None:
+            document["relocation_backup_signature"] = self.relocation_backup_signature
         if self.recovery_slot is not None:
             document["slots"][_RECOVERY_SLOT] = _slot_document(self.recovery_slot)
         return (

@@ -66,13 +66,14 @@ def invoke(method, *args, **kwargs):
     return (yield from steps(owner, *args, **kwargs))
 
 
-def launch(method, *args, **kwargs):
-    """Return immediately with a retained workflow owned by the main window."""
+def launch(method, *args, workflow_context=None, **kwargs):
+    """Retain work on the main window, optionally scoped to a source dialog."""
     widgets = [value for value in (getattr(method, "__self__", None), *args, *kwargs.values())
                if isinstance(value, QWidget)]
     if not widgets:
         return method(*args, **kwargs)
-    context = owner = widgets[0]
+    owner = widgets[0]
+    context = widgets[0] if workflow_context is None else workflow_context
     while owner.parentWidget() is not None:
         owner = owner.parentWidget()
     run = DialogWorkflow(owner, invoke(method, *args, **kwargs), context=context)

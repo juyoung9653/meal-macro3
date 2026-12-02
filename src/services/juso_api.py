@@ -171,15 +171,16 @@ def choose_candidate(
         raise AddressNotFoundError("검색 결과가 없습니다")
 
     query = compact_address(keyword)
+    complete_results = total_count <= len(candidates)
     query_road_building = parse_road_building_key(keyword)
     if query_road_building is not None:
-        road_building_matches = [
+        candidates = [
             candidate
             for candidate in candidates
             if candidate_road_building_key(candidate) == query_road_building
         ]
-        if len(road_building_matches) == 1:
-            return road_building_matches[0]
+        if not candidates:
+            raise AddressNotFoundError("입력한 도로명과 건물번호가 일치하는 검색 결과가 없습니다")
 
     exact: list[AddressCandidate] = []
     prefix_matches: list[tuple[int, AddressCandidate]] = []
@@ -197,19 +198,19 @@ def choose_candidate(
         matching_lengths = [
             len(form)
             for form in forms
-            if query.startswith(form) or form.startswith(query)
+            if query.startswith(form)
         ]
         if matching_lengths:
             prefix_matches.append((max(matching_lengths), candidate))
 
     if len(exact) == 1:
         return exact[0]
-    if not exact and prefix_matches:
+    if complete_results and not exact and prefix_matches:
         best_length = max(score for score, _ in prefix_matches)
         best = [item for score, item in prefix_matches if score == best_length]
         if len(best) == 1:
             return best[0]
-    if len(candidates) == 1:
+    if complete_results and len(candidates) == 1:
         return candidates[0]
     if allow_first_match:
         return candidates[0]
@@ -253,7 +254,7 @@ class JusoApiClient:
 
     def lookup(self, address: object) -> LookupResult:
         keyword = clean_keyword(address)
-        cache_key = compact_address(keyword)
+        cache_key = keyword
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
@@ -306,31 +307,29 @@ class JusoApiClient:
                 )
             )
 
+        base_keyword, _, detail = keyword.partition(",")
+        detail = detail.strip()
         try:
             selected = choose_candidate(
-                keyword,
+                base_keyword if detail else keyword,
                 candidates,
                 total_count=total_count,
                 allow_first_match=self.allow_first_match,
             )
         except AddressNotFoundError:
-            base_keyword, separator, detail = keyword.partition(",")
-            detail = detail.strip()
-            if not separator or not base_keyword.strip() or not detail:
+            if not base_keyword.strip() or not detail:
                 raise
             base_result = self.lookup(base_keyword.strip())
-            result = LookupResult(
-                input_address=keyword,
-                road_address=base_result.road_address,
-                jibun_address=f"{base_result.jibun_address}, {detail}",
-                total_count=base_result.total_count,
-            )
-            self._cache[cache_key] = result
-            return result
+            road_address, jibun_address = base_result.road_address, base_result.jibun_address
+            total_count = base_result.total_count
+        else:
+            road_address, jibun_address = selected.road_address, selected.jibun_address
+        if detail and jibun_address.rpartition(",")[2].strip() != detail:
+            jibun_address += f", {detail}"
         result = LookupResult(
             input_address=keyword,
-            road_address=selected.road_address,
-            jibun_address=selected.jibun_address,
+            road_address=road_address,
+            jibun_address=jibun_address,
             total_count=total_count,
         )
         self._cache[cache_key] = result

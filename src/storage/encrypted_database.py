@@ -768,6 +768,33 @@ class EncryptedDatabase:
             return None
         return load_current_roster(connection, UUID(str(row[0])))
 
+    def juso_api_key(self) -> str | None:
+        row = self._require_connection().execute("SELECT api_key FROM juso_api_key WHERE id = 1").fetchone()
+        return row[0] if row else None
+
+    def set_juso_api_key(self, value: str | None, *, expected: str | None) -> bool:
+        if value is not None:
+            value = value.strip()
+            if not value:
+                raise ValueError("저장할 주소 API 키를 입력해주세요.")
+        connection = self._require_connection()
+        if not connection.get_autocommit():
+            raise RuntimeError("다른 저장이 끝난 뒤 주소 API 키를 다시 저장해주세요.")
+        with connection:
+            current = self.juso_api_key()
+            if current != expected:
+                raise RevisionConflictError("다른 창에서 주소 API 키를 변경했습니다.")
+            if current == value:
+                return False
+            if value is None:
+                connection.execute("DELETE FROM juso_api_key WHERE id = 1")
+            else:
+                connection.execute("""
+                    INSERT INTO juso_api_key(id, api_key) VALUES (1, ?)
+                    ON CONFLICT(id) DO UPDATE SET api_key = excluded.api_key
+                """, (value,))
+        return True
+
     def save_user_view_layout(self, actor: RevisionActor, computer_name: str, layout) -> bool:
         """Store a user's latest appearance separately from operational revisions."""
         from src.domain.view_layout import validate_view_layout
