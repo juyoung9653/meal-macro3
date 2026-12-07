@@ -201,7 +201,12 @@ def prepare_delivery_substitute_data(
                     same_month_pause=pause_conversion_from_snapshot(snapshot).same_month)
                 values[column.key] = (delivery_status_on(roster, history, person.person_id, status_meal, day).value
                                       if status_meal in roster.meals_for(person.person_id, on=day) else "-")
-        sort_keys.setdefault((person.person_id, driver_key), (driver or "미지정", sequence_sort_key(values["sequence"]), values["name"], str(person.person_id)))
+        if status_list:
+            order = tuple(sequence_sort_key(values[key].strip())
+                          for key in ("jurisdiction", "road_address", "detail_address"))
+        else:
+            order = (sequence_sort_key(values["sequence"]),)
+        sort_keys.setdefault((person.person_id, driver_key), (driver or "미지정", *order, values["name"], str(person.person_id)))
         if setting is not None:
             # Resolve all outputs against the unmodified source, never against
             # another mapped output. Mapping a phone must not change grouping.
@@ -231,9 +236,20 @@ def prepare_delivery_substitute_data(
                 values[field] = values.get(field) or row.values.get(field, "")
             values["meal_receives"] = values.get("meal_receives") or row.values.get("meal_receives", "")
             combined[key] = replace(previous, values=values, box=previous.box or row.box)
-    rows = sorted(combined.values(), key=lambda row: sort_keys[row.person_id, row.driver_key])
+    def row_order(row):
+        return sort_keys[row.person_id, row.driver_key]
+
+    rows = sorted(combined.values(), key=row_order)
+    if status_list:
+        # Preserve adjacent household members where their actual addresses tie,
+        # without overriding the order of different addresses or jurisdictions.
+        households = {}
+        for row in rows:
+            key = (row.driver_key, row_order(row)[1:4], row.household_id)
+            households.setdefault(key, []).append(row)
+        rows = [row for members in households.values() for row in members]
     return PreparedSubstituteData(day, meal, tuple(rows), columns, defaults, {
-        "substitute_calculation_contract_version": 7,
+        "substitute_calculation_contract_version": 8,
         "recipient_basis": "enrolled_delivery_or_paused" if status_list else "physical_delivery",
         "included_meals": [item.value for item in meals],
         "meal_history_basis": "school_daily_report_status_actions",

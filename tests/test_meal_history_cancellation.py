@@ -168,7 +168,7 @@ def test_cancel_one_meal_start_reverts_only_its_enrollment(session):
     cancel(session, target)
     assert session.database.current_roster().meals_for(person, on=DAY) == (Meal.BREAKFAST,)
     assert [event.meal for event in session.database.status_events()] == [Meal.BREAKFAST]
-    assert [row[:2] for row in rows(session, person)] == [("조식", "시작")]
+    assert [row[:2] for row in rows(session, person)] == [("조식", "배송")]
 
 
 def test_cancel_resume_start_preserves_preexisting_enrollment(session):

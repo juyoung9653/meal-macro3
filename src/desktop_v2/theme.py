@@ -189,6 +189,7 @@ def application_stylesheet() -> str:
         font-size: 13px;
     }}
     QMainWindow, QDialog {{ background: {CANVAS}; }}
+    QScrollArea#settingsPageScroll, QWidget#settingsPageContent {{ background: {CANVAS}; border: none; }}
     QDialog#databaseAccessDialog {{ background: {CANVAS}; }}
     QFrame#startupRail {{
         background: {INK};

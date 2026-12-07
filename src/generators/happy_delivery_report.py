@@ -6,13 +6,14 @@ from collections import Counter
 from copy import copy
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.rich_text import CellRichText
 
 from src.services.happy_delivery_report import DailyDeliveryRow, DailyDeliverySheet
 from src.excel.delivery_templates import validate_delivery_template
 from src.excel.publication import publish_workbook
 from src.excel.report_memo import write_report_memo
 
-HAPPY_REPORT_RENDER_VERSION = 5
+HAPPY_REPORT_RENDER_VERSION = 6
 
 
 def _literal(cell, value):
@@ -33,6 +34,25 @@ def _driver_ranges(rows: list[DailyDeliveryRow]) -> list[tuple[int, int]]:
             ranges.append((start, index - 1))
             start = index
     return ranges
+
+
+def _merge_driver_memos(ws, first_row, last_row):
+    if first_row == last_row:
+        return
+    notes = [ws.cell(row, 9).value for row in range(first_row, last_row + 1)]
+    notes = [note for note in notes if note]
+    cell = ws.cell(first_row, 9)
+    # Keep each row's rich-text runs and repeated text from distinct recipients.
+    if any(isinstance(note, CellRichText) for note in notes):
+        runs = []
+        for note in notes:
+            if runs:
+                runs.append("\n")
+            runs.extend(note if isinstance(note, CellRichText) else [note])
+        cell.value = CellRichText(runs)
+    else:
+        _literal(cell, "\n".join(notes))
+    ws.merge_cells(start_row=first_row, start_column=9, end_row=last_row, end_column=9)
 
 
 def _copy_template_sheet(source_ws, target_wb: Workbook, title: str):
@@ -119,6 +139,7 @@ def _fill_daily_sheet(ws, sheet: DailyDeliverySheet, *, lunch_only: bool = False
         last_row = data_start + end_idx
         driver_rows = rows[start_idx : end_idx + 1]
         _literal(ws.cell(first_row, 2), driver_rows[0].route.driver)
+        _merge_driver_memos(ws, first_row, last_row)
         if lunch_only:
             if any(row.lunch for row in driver_rows):
                 ws.cell(first_row, 6, f"=SUM(D{first_row}:D{last_row})")

@@ -28,6 +28,7 @@ from src.domain.revisions import (
     format_revision_timestamp,
 )
 from src.domain.roster import RosterSnapshot
+from .history_values import changed_driver_entries, delivery_setting_changes, lunch_period_changes
 
 _KST = ZoneInfo("Asia/Seoul")
 _INFO_HEADINGS = ("기록 시각(KST)", "적용일", "변경번호", "사람 UUID", "성명", "대상", "항목", "이전 값", "변경 값", "사유", "변경자")
@@ -99,14 +100,27 @@ def build_history_tables(
             name = _person_name(roster, target, before, after) or historical_names.get(target, "")
             if change.entity_kind == PERSON_KIND:
                 for field, old, new in _differences(before, after):
+                    if field == "delivery_settings":
+                        for _, label, old_text, new_text in delivery_setting_changes(
+                            change.before, change.after, person=True,
+                        ):
+                            info.append((stamp, applied, code, str(target), name, "개인정보", label, old_text, new_text, metadata.reason, metadata.actor.username))
+                        continue
                     if field == "custom_values":
                         for custom_field, custom_old, custom_new in _differences(
                             _mapping(old), _mapping(new)
                         ):
                             label = custom_labels.get(custom_field, custom_field)
                             info.append((stamp, applied, code, str(target), name, "개인정보", f"사용자 정의: {label}", _custom_value_text(custom_old), _custom_value_text(custom_new), metadata.reason, metadata.actor.username))
+                        continue
+                    if field == "lunch_period":
+                        values = lunch_period_changes(before, after, dated_only=person_id is not None)
+                        if values is None:
+                            continue
+                        old_text, new_text = values
                     else:
-                        info.append((stamp, applied, code, str(target), name, "개인정보", _label(field), _text(old), _text(new), metadata.reason, metadata.actor.username))
+                        old_text, new_text = _text(old), _text(new)
+                    info.append((stamp, applied, code, str(target), name, "개인정보", _label(field), old_text, new_text, metadata.reason, metadata.actor.username))
             elif change.entity_kind == ROUTING_EVENT_KIND and target is not None:
                 for field, old, new in _differences(before, after):
                     if field in {"person_id", "position", "effective_on"}:
@@ -115,6 +129,7 @@ def build_history_tables(
                     if target_rows is meals:
                         if metadata.revision_id not in meal_revision_ids:
                             continue
+                        old, new = changed_driver_entries(old, new)
                         target_rows.append((stamp, applied, code, str(target), name, "식종별", "배송담당", _driver_text(old, drivers), _driver_text(new, drivers), intake, metadata.reason, metadata.actor.username))
                     else:
                         if field == "jurisdiction" and change.before is None:
@@ -229,7 +244,7 @@ def _text(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, Mapping):
-        return "; ".join(f"{_label(str(key))}={_text(item)}" for key, item in value.items())
+        return " · ".join(f"{_label(str(key))}: {_text(item) or '미지정'}" for key, item in value.items()) or "없음"
     if isinstance(value, (tuple, list)):
         return "; ".join(_text(item) for item in value)
     return str(value)
@@ -309,8 +324,13 @@ def _is_generated_status_source(state: Mapping, source_text: object) -> bool:
 
 
 def _driver_text(value: object, names: Mapping[str, str]) -> str:
+    if value is None:
+        return "기록 없음"
     if isinstance(value, Mapping):
-        return "; ".join(f"{key}={names.get(str(item), '미지정') if item else '미지정'}" for key, item in value.items())
+        return " · ".join(
+            f"{meal}: {names.get(str(driver_id), '이름을 확인할 수 없는 항목') if driver_id else '미지정'}"
+            for meal, driver_id in value.items()
+        ) or "없음"
     return _text(value)
 
 

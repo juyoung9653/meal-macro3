@@ -965,3 +965,5 @@ MIGRATIONS = (*MIGRATIONS, Migration(
 ))
 
 CURRENT_SCHEMA_VERSION = MIGRATIONS[-1].version
+# Opening a legacy database never opts its owner into the packed ledger.
+COMPACT_SCHEMA_VERSION = 13

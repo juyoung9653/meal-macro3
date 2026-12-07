@@ -65,6 +65,39 @@ def test_settings_hub_has_db_and_computer_local_jobs(app):
     dialog.close()
 
 
+def test_scroll_surfaces_keep_their_colors_with_a_dark_system_palette(app):
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QMenu, QScrollArea
+    from src.desktop_v2.more_panel import MoreActionsPanel
+    from src.desktop_v2.theme import CANVAS, SURFACE
+
+    original = app.palette()
+    dark = QPalette(original)
+    for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base):
+        dark.setColor(role, QColor("#202020"))
+    app.setPalette(dark)
+    menu = QMenu()
+    menu.addMenu("운영·설정").addAction("설정")
+    panel = MoreActionsPanel(menu)
+    hub = SettingsHubDialog()
+    try:
+        panel.resize(320, 300)
+        panel.show()
+        panel.group_buttons[0].click()
+        hub.show()
+        for scroll, color in [(panel.findChild(QScrollArea), SURFACE),
+                              *((tab, CANVAS) for tab in hub._tab_scrolls)]:
+            if scroll in hub._tab_scrolls:
+                hub.tabs.setCurrentWidget(scroll)
+            app.processEvents()
+            image = scroll.viewport().grab().toImage()
+            assert image.pixelColor(2, image.height() - 2) == QColor(color)
+    finally:
+        panel.close()
+        hub.close()
+        app.setPalette(original)
+
+
 def test_settings_hub_groups_equal_half_width_cards_at_minimum_size(app):
     dialog = SettingsHubDialog()
     dialog.resize(800, 620)

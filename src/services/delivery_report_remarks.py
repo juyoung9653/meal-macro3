@@ -69,8 +69,8 @@ def build_status_remarks(
     meal: Meal,
     shipments: Sequence[PhysicalShipment],
     allowed_forms: set[str | None] | None,
-    *, actions: Mapping[UUID, str] | None = None,
-) -> Mapping[str, str]:
+    *, actions: Mapping[UUID, str] | None = None, group_for=None,
+) -> Mapping:
     if actions is None:
         actions = status_remark_actions(roster, histories, day, meal, shipments, allowed_forms)
     grouped = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
@@ -79,10 +79,11 @@ def build_status_remarks(
         view = routing.resolve(roster, person_id, day)
         driver = view.drivers[meal].strip() or "미지정"
         area = view.jurisdiction or "미지정"
+        group = driver if group_for is None else group_for(person_id)
         if area == "위례동":
             address = " ".join(value for value in (view.road_address, view.detail_address) if value)
             area = _address_key(address) or area
-        grouped[driver][action][area].append(person.profile.name)
+        grouped[group][action][area].append(person.profile.name)
     return {
         driver: "\n".join(
             f"{action}\n" + ", ".join(
@@ -171,8 +172,21 @@ def report_remark_columns(roster):
     )
 
 
-def build_additional_remarks(roster, routing, histories, day, meal, presences, options, *, form_shipments=None, include_headings=False):
-    """Use one nonblank priority value per delivered person, grouped by driver."""
+def address_remark_columns(roster, mapped_addresses):
+    address_names = re.compile(
+        r"(?:주소|기본주소|전체주소|배송주소|도로명주소|상세주소|신주소|구주소|지번주소|지번)"
+        r"(?:\d+|\[\d+\]|\(\d+\))?"
+    )
+    return {"address", "detail_address"} | {
+        key for field in roster.custom_fields
+        if (key := f"custom:{field.definition_id}") in mapped_addresses
+        or address_names.fullmatch("".join(field.name.split()))
+    }
+
+
+def build_additional_remarks(roster, routing, histories, day, meal, presences, options, *,
+                             form_shipments=None, include_headings=False, group_for=None, include_value=None):
+    """Group the first nonblank priority value per person, subject to inclusion."""
     if not options.columns and not options.separate_forms:
         return ({}, {}) if include_headings else {}
     values_by_staff = defaultdict(dict)
@@ -183,6 +197,7 @@ def build_additional_remarks(roster, routing, histories, day, meal, presences, o
             continue
         seen.add(presence.person_id)
         person = roster.person(presence.person_id)
+        group = presence.driver if group_for is None else group_for(presence.person_id)
         profile = person.profile
         view = routing.resolve(roster, person.person_id, day)
         values = {key: getattr(profile, attribute) for key, (_, attribute) in REMARK_PROFILE_COLUMNS.items()}
@@ -203,10 +218,11 @@ def build_additional_remarks(roster, routing, histories, day, meal, presences, o
             value = values.get(key)
             text = "" if value is None else value.isoformat() if isinstance(value, date) else str(value).strip()
             if text:
-                values_by_staff[presence.driver].setdefault(text, []).append(profile.name)
+                if include_value is None or include_value(person.person_id, group, key, text):
+                    values_by_staff[group].setdefault(text, []).append(profile.name)
                 break
         if form_shipments is None and presence.form in options.separate_forms:
-            forms_by_staff[presence.driver][presence.form].append(profile.name)
+            forms_by_staff[group][presence.form].append(profile.name)
     if form_shipments is not None:
         seen_forms = set()
         for shipment in sorted(form_shipments, key=lambda item: (roster.person(item.person_id).profile.name, str(item.person_id))):
@@ -216,10 +232,11 @@ def build_additional_remarks(roster, routing, histories, day, meal, presences, o
             form = next((setting.form for setting in roster.delivery_settings_for(
                 shipment.person_id, on=shipment.service_dates[0]) if setting.meal is meal), None)
             if form in options.separate_forms:
-                driver = routing.resolve(roster, shipment.person_id, day).drivers[meal].strip() or "미지정"
-                forms_by_staff[driver][form].append(roster.person(shipment.person_id).profile.name)
+                group = (routing.resolve(roster, shipment.person_id, day).drivers[meal].strip() or "미지정"
+                         if group_for is None else group_for(shipment.person_id))
+                forms_by_staff[group][form].append(roster.person(shipment.person_id).profile.name)
     result, headings = {}, {}
-    for staff in values_by_staff.keys() | forms_by_staff.keys():
+    for staff in dict.fromkeys((*values_by_staff, *forms_by_staff)):
         parts = [f"{value}\n({', '.join(names)})" for value, names in values_by_staff[staff].items()]
         parts.extend(f"{form} 별도\n({', '.join(forms_by_staff[staff][form])})"
                      for form in options.separate_forms if forms_by_staff[staff].get(form))

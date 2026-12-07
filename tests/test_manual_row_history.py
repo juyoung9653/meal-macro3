@@ -84,7 +84,7 @@ def test_start_rows_only_come_from_manual_add(source, decisions):
 
 
 @pytest.mark.parametrize("status,category", [
-    (MealStatus.DELIVERY, "시작"), (MealStatus.PAUSED, "일시중지"), (MealStatus.STOPPED, "중지"),
+    (MealStatus.DELIVERY, "배송"), (MealStatus.PAUSED, "일시중지"), (MealStatus.STOPPED, "중지"),
 ])
 def test_explicit_initial_status_is_not_duplicated_as_start(status, category):
     _, person, added = _addition()

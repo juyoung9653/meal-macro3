@@ -9,6 +9,7 @@
 
 import logging
 import math
+import re
 from collections.abc import Mapping
 from copy import copy
 
@@ -16,6 +17,7 @@ import openpyxl
 from openpyxl.styles import Alignment
 
 from ..core.diff_format import to_numeric
+from ..core.models import combine_address
 from ..core.invoice_data import (
     MealPrices,
     MonthlyDelivery,
@@ -102,6 +104,24 @@ def _build_price_formula(
 _MEMO_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
 
+def _invoice_address_order(person, address_columns, col_mapping, column_fallbacks):
+    """Group by jurisdiction, then compare the displayed address numerically."""
+    source = person.roster.extra
+    jurisdiction = str(resolve_mapping_value(source, "관할동", "동")).strip()
+    if address_columns:
+        address = " ".join(str(resolve_mapping_value(source, col_mapping[column],
+                            (column_fallbacks or {}).get(column, "")))
+                           for column in address_columns)
+    else:
+        # Legacy direct writer callers may not supply an address mapping.
+        address = (combine_address(source.get("도로명주소"), source.get("상세주소"))
+                   if source.get("도로명주소") else resolve_mapping_value(source, "주소", "상세주소"))
+    address = " ".join(str(address).split()).casefold()
+    natural_address = tuple(int(part) if index % 2 else part
+                            for index, part in enumerate(re.split(r"([0-9]+)", address)))
+    return (not jurisdiction, jurisdiction, not address, natural_address)
+
+
 def _fill_invoice_sheet(
     wb,
     sheet_name: str,
@@ -121,6 +141,11 @@ def _fill_invoice_sheet(
 
     _memo_col_name = ("평일중식중지=>초1-2,고3" if meal_type == "급식" else "비고") if history_note_column is None else history_note_column
     col_mapping = invoice_output_defaults(col_mapping, template_columns, _memo_col_name)
+    address_columns = tuple(column for column in template_columns
+        if "".join(column.split()) in ("주소", "전체주소", "도로명주소", "상세주소")
+        and col_mapping[column] != TEMPLATE_VALUE)
+    people = sorted(people, key=lambda person: _invoice_address_order(
+        person, address_columns, col_mapping, column_fallbacks))
     count_columns = {
         source: next((col for col in template_columns if col_mapping.get(col) == source), "")
         for source in (AUTO_BREAKFAST, AUTO_DINNER, AUTO_LUNCH)
@@ -396,14 +421,8 @@ def make_invoice_publication(
             )
 
         # ── 시트 분할 계획에 따라 각 시트 채우기 ──
-        def address_order(person):
-            source = person.roster.extra
-            return (str(source.get("관할동") or source.get("동") or "").strip(),
-                    str(source.get("도로명주소") or source.get("주소") or "").strip(),
-                    str(source.get("상세주소") or "").strip())
-
         sheet_plan, rename_prefix = _get_sheet_plan(
-            meal_type, batch.is_vacation_month, tuple(sorted(batch.deliveries, key=address_order)), wb.sheetnames
+            meal_type, batch.is_vacation_month, batch.deliveries, wb.sheetnames
         )
         total_count = 0
         for sheet_name, people, included_meals in sheet_plan:

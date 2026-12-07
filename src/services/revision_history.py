@@ -44,6 +44,7 @@ from src.domain.service_adjustments import SERVICE_ADJUSTMENT_SCHEDULE_KIND
 from src.domain.unit_pricing import UNIT_PRICE_SCHEDULE_KIND
 from src.importing.households import HOUSEHOLD_MATCHING_RULE_KIND
 from src.importing.profile_history import IMPORT_PROFILE_KIND
+from .history_values import changed_driver_entries, delivery_setting_changes, lunch_period_changes, period_text as _period_text
 
 _KIND_LABELS = {
     PERSON_KIND: "개인정보",
@@ -585,6 +586,21 @@ def _field_change_rows(
         old, new = before.get(field), after.get(field)
         if _same_optional_value(old, new):
             continue
+        if ((change.entity_kind in {PERSON_KIND, HOUSEHOLD_KIND} and field == "delivery_settings")
+                or (change.entity_kind == DELIVERY_DEFAULTS_KIND and field == "meals")):
+            for key, label, old_text, new_text in delivery_setting_changes(
+                change.before, change.after,
+                person=change.entity_kind == PERSON_KIND,
+                defaults=change.entity_kind == DELIVERY_DEFAULTS_KIND,
+            ):
+                details.append((key, label, _field_value_change(change.operation, old_text, new_text)))
+            continue
+        if change.entity_kind == PERSON_KIND and field == "lunch_period":
+            values = lunch_period_changes(before, after)
+            if values is not None:
+                label = _column_label(field, _FIELD_LABELS[field], column_labels)
+                details.append((field, label, _field_value_change(change.operation, *values)))
+            continue
         if field == "custom_values" and isinstance(old or {}, Mapping) and isinstance(new or {}, Mapping):
             for field_id in sorted(set(old or {}) | set(new or {})):
                 old_item = (old or {}).get(field_id)
@@ -606,6 +622,8 @@ def _field_change_rows(
             continue
         label = _field_label(field)
         label = _column_label(_ROSTER_FIELD_KEYS.get(field, field), label, column_labels)
+        if field == "driver_ids":
+            old, new = changed_driver_entries(old, new)
         old_text = _value_text(field, old, previous_snapshot, snapshot,
                                households=previous_households)
         new_text = _value_text(field, new, snapshot, previous_snapshot,
@@ -776,10 +794,6 @@ def _status_state_text(state: Mapping) -> str:
     if "source_text" in state and not _is_generated_status_source(state, source):
         parts.append(f"사유: {_value_text('source_text', source)}")
     return "\n".join(parts) or "상태 기록"
-
-
-def _period_text(start: object, end: object) -> str:
-    return f"{start or ''} ~ {end or ''}"
 
 
 def _is_generated_status_source(state: Mapping, source: object) -> bool:

@@ -21,7 +21,7 @@ class InvoiceSettingsDialog(QDialog):
         register_application_fonts()
         self.setWindowTitle("식수·청구서 설정")
         self.setStyleSheet(application_stylesheet())
-        self.resize(620, 340)
+        self.resize(620, 380)
         layout = QVBoxLayout(self)
         title = QLabel("식수·청구서 설정")
         title.setObjectName("workspaceTitle")
@@ -33,12 +33,16 @@ class InvoiceSettingsDialog(QDialog):
         guide.setWordWrap(True)
         layout.addWidget(guide)
         form = QFormLayout()
-        self.week_start = QComboBox()
-        self.week_start.addItem("월요일 ~ 일요일", False)
-        self.week_start.addItem("일요일 ~ 토요일", True)
-        self.week_start.setCurrentIndex(int(current.sunday_week_start))
-        self.week_start.setToolTip("월 전체 청구 식수와 금액은 같으며, 확인서의 주차별 날짜와 식수가 바뀝니다.")
-        form.addRow("청구 주 기준", self.week_start)
+        self.week_starts = {}
+        for profile in ("급식", "행복도시락"):
+            combo = QComboBox()
+            combo.addItem("월요일 ~ 일요일", False)
+            combo.addItem("일요일 ~ 토요일", True)
+            combo.setCurrentIndex(int(current.week_starts_on_sunday(profile)))
+            combo.setToolTip("월 전체 청구 식수와 금액은 같으며, 확인서의 주차별 날짜와 식수가 바뀝니다.")
+            combo.setAccessibleName(f"{profile} 청구 주 기준")
+            form.addRow(f"{profile} 양식 · 청구 주 기준", combo)
+            self.week_starts[profile] = combo
         self.history_columns = {}
         for profile in ("급식", "행복도시락"):
             combo = QComboBox()
@@ -69,7 +73,8 @@ class InvoiceSettingsDialog(QDialog):
         return InvoiceSettings(self.include_next_month.isChecked(),
                                self.history_columns["급식"].currentData(),
                                self.history_columns["행복도시락"].currentData(),
-                               sunday_week_start=self.week_start.currentData())
+                               sunday_week_start=self.week_starts["급식"].currentData(),
+                               lunchbox_sunday_week_start=self.week_starts["행복도시락"].currentData())
 
 
 class InvoiceSettingsController:

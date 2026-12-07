@@ -139,6 +139,11 @@ class SubstituteRow:
             raise ValueError("배송 식수는 1 이상이어야 합니다.")
         object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
 
+    @property
+    def jurisdiction_group(self) -> str:
+        region = self.grouping_jurisdiction
+        return (self.values.get("jurisdiction", "") if region is None else region).strip()
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedSubstituteData:
@@ -155,17 +160,21 @@ class PreparedSubstituteData:
         object.__setattr__(self, "default_columns", tuple(self.default_columns))
         object.__setattr__(self, "calculation_manifest", freeze_json_object(self.calculation_manifest))
 
+    @property
+    def is_happy_delivery_list(self) -> bool:
+        return self.calculation_manifest.get("recipient_basis") == "enrolled_delivery_or_paused"
+
     def sheet_groups(self, options):
         rows = self.selected_rows(options)
         if not options.sheets_by_jurisdiction:
             return {None: rows}
         groups = {}
         for number, row in enumerate(rows, 1):
-            region = row.grouping_jurisdiction
-            if region is None:
-                region = row.values.get("jurisdiction", "")
-            numbered = replace(row, values={**row.values, "row_number": str(number)})
-            groups.setdefault(region.strip() or "관할동 미지정", []).append(numbered)
+            region = row.jurisdiction_group
+            if not self.is_happy_delivery_list:
+                region = region or "관할동 미지정"
+                row = replace(row, values={**row.values, "row_number": str(number)})
+            groups.setdefault(region, []).append(row)
         return groups
 
     def selected_rows(self, options: SubstituteOptions) -> tuple[SubstituteRow, ...]:
@@ -175,6 +184,16 @@ class PreparedSubstituteData:
         rows = tuple(row for row in self.rows if row.driver_key == options.driver_key)
         if not rows:
             raise ValueError("선택한 날짜·식종·배송담당에 실제 배송할 대상이 없습니다.")
+        if self.is_happy_delivery_list:
+            # Prepared rows are in source jurisdiction/address order. Do not
+            # pull members from other addresses or jurisdictions forward.
+            counts = {}
+            numbered = []
+            for row in rows:
+                region = row.jurisdiction_group
+                counts[region] = counts.get(region, 0) + 1
+                numbered.append(replace(row, values={**row.values, "row_number": str(counts[region])}))
+            return tuple(numbered)
         # Keep the first route position of each household and bring its other
         # members alongside it, regardless of their displayed column values.
         households = {}

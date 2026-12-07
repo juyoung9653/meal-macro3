@@ -15,10 +15,12 @@ class InvoiceSettings:
     school_history_column: str = "평일중식중지=>초1-2,고3"
     lunchbox_history_column: str = "비고"
 
+    # Keep the original field name for the school-meal preference.
     sunday_week_start: bool = False
+    lunchbox_sunday_week_start: bool = True
 
     def __post_init__(self):
-        if type(self.sunday_week_start) is not bool:
+        if not all(type(value) is bool for value in (self.sunday_week_start, self.lunchbox_sunday_week_start)):
             raise ValueError("청구 주 시작 요일을 확인해주세요.")
         if type(self.include_next_month) is not bool:
             raise TypeError("다음 달 식수 포함 여부는 참/거짓이어야 합니다.")
@@ -30,10 +32,22 @@ class InvoiceSettings:
             raise ValueError("지원하지 않는 청구서 양식입니다.")
         return self.school_history_column if profile == "급식" else self.lunchbox_history_column
 
+    def week_starts_on_sunday(self, profile):
+        if profile not in ("급식", "행복도시락"):
+            raise ValueError("지원하지 않는 청구서 양식입니다.")
+        return self.sunday_week_start if profile == "급식" else self.lunchbox_sunday_week_start
+
 
 def invoice_settings_from_snapshot(snapshot):
     state = snapshot.entity(INVOICE_SETTINGS_KIND, INVOICE_SETTINGS_ID)
-    return InvoiceSettings() if state is None else InvoiceSettings(**state)
+    if state is None:
+        return InvoiceSettings()
+    values = dict(state)
+    # An existing common week preference belongs to both profiles. Older
+    # records without a week preference receive the new per-profile defaults.
+    if "sunday_week_start" in values and "lunchbox_sunday_week_start" not in values:
+        values["lunchbox_sunday_week_start"] = values["sunday_week_start"]
+    return InvoiceSettings(**values)
 
 
 def build_invoice_settings_revision(snapshot, settings, *, actor, recorded_at, revision_id):

@@ -203,27 +203,37 @@ class _Messages:
 
 
 @pytest.mark.parametrize(
-    ("action", "kind", "profile"),
+    ("action", "kind", "profile", "historical"),
     (
         (
             DocumentAction.INVOICE,
             DocumentKind.INVOICE,
             DocumentTemplateProfile.SCHOOL_MEAL,
+            False,
         ),
         (
             DocumentAction.CONFIRMATION,
             DocumentKind.CONFIRMATION,
             DocumentTemplateProfile.SCHOOL_MEAL,
+            False,
         ),
         (
             DocumentAction.INVOICE,
             DocumentKind.INVOICE,
             DocumentTemplateProfile.HAPPY_LUNCHBOX,
+            False,
         ),
         (
             DocumentAction.CONFIRMATION,
             DocumentKind.CONFIRMATION,
             DocumentTemplateProfile.HAPPY_LUNCHBOX,
+            False,
+        ),
+        (
+            DocumentAction.CONFIRMATION,
+            DocumentKind.CONFIRMATION,
+            DocumentTemplateProfile.HAPPY_LUNCHBOX,
+            True,
         ),
     ),
 )
@@ -232,6 +242,7 @@ def test_publishes_encrypted_monthly_document_records_run_and_backup(
     action: DocumentAction,
     kind: DocumentKind,
     profile: DocumentTemplateProfile,
+    historical: bool,
 ):
     key = f"{action.value}-{profile.value}"
     backups = tmp_path / f"backups-{key}"
@@ -245,8 +256,19 @@ def test_publishes_encrypted_monthly_document_records_run_and_backup(
         "institution-recovery",
         backup_directory=backups,
     ) as session:
-        session.append_revision(_initial_revision(profile))
+        session.append_revision(_initial_revision(DocumentTemplateProfile.SCHOOL_MEAL if historical else profile))
         source = session.database.revision_summaries()[0]
+        if historical:
+            # The current selected template determines which historical week
+            # preference applies, not the source revision's then-active profile.
+            changed_id = UUID("6d000000-0000-0000-0000-000000000089")
+            before = session.database.snapshot(REVISION_ID).entity(DOCUMENT_TEMPLATE_SETTING_KIND, DOCUMENT_TEMPLATE_SETTING_ID)
+            session.append_revision(RevisionRecord(
+                RevisionMetadata(changed_id, REVISION_ID, datetime(2026, 6, 30, 1, 30, tzinfo=UTC), None,
+                    RevisionActor("tester", "S-1-5-21-test"), "양식 변경", RevisionSource.UI),
+                (AuditChange(DOCUMENT_TEMPLATE_SETTING_KIND, DOCUMENT_TEMPLATE_SETTING_ID, ChangeOperation.UPDATE, before,
+                    document_template_setting_state(DocumentTemplateSetting(2, profile, changed_id))),),
+            ))
         period = DocumentPeriodSelection(
             action,
             source,
@@ -281,6 +303,7 @@ def test_publishes_encrypted_monthly_document_records_run_and_backup(
         assert run.source_revision_id == REVISION_ID
         assert run.output_filename == selection.filename
         assert run.calculation_manifest["billing"]["total_count"] == 22
+        assert run.calculation_manifest["week_starts_on"] == ("monday" if profile is DocumentTemplateProfile.SCHOOL_MEAL else "sunday")
         assert run.template_manifest["template_setting"]["profile"] == profile.value
         assert run.template_manifest["export_password"]["protected"] is True
         assert run.output_sha256 == outcome.result.output_sha256
@@ -383,6 +406,8 @@ def test_publishes_encrypted_monthly_document_records_run_and_backup(
                 assert workbook.sheetnames == ["정자동"]
                 row, column = placeholders["child1"][0]
                 assert workbook["정자동"].cell(row, column).value == "홍길동"
+                assert workbook["정자동"].cell(*placeholders["week1"][0]).value == (
+                    "06.01~06.07" if profile is DocumentTemplateProfile.SCHOOL_MEAL else "06.01~06.06")
         finally:
             workbook.close()
             plaintext.close()

@@ -270,6 +270,9 @@ def test_driver_view_uses_all_delivery_meals_and_current_date_despite_roster_fil
     }  # Main-table filters do not apply; lunch outside reviewed coverage stays hidden.
     assert len(next(row for row in rows if row.driver_id == driver_a.driver_id).member_ids) == 2
 
+    # Selecting the same command while its window is open brings that window forward.
+    window.findChild(Dialog).accept()
+    QApplication.instance().processEvents()
     window._set_day(service_day + timedelta(days=1))
     window._driver_households_action.trigger()
     rows, settings = opened[-1]

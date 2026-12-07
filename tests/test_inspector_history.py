@@ -1,10 +1,14 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 
 from src.desktop_v2.inspector_history import InspectorMealHistory
 from src.desktop_v2.meal_history import build_person_meal_history_rows
-from src.domain.projections import ENROLLMENT_KIND, status_event_audit_change
+from src.domain.meal_history_cancellation import MealHistoryTarget
+from src.domain.projections import ENROLLMENT_KIND, STATUS_EVENT_KIND, status_event_audit_change
 from src.domain.revisions import (
     AuditChange,
     ChangeOperation,
@@ -66,6 +70,7 @@ def test_inspector_history_matches_person_dialog_status_rows_and_refreshes_revis
     assert rows[0].meal == "석식"
     assert rows[0].category == "일시중지"
     assert rows[0].period == "2026-09-22 ~ 2026-09-30"
+    assert rows[0].card_text == ("석식 · 일시중지", rows[0].period)
     assert len(rows[0]) == 3
     assert len(history.rows_for(roster, second.person_id)) == 1
     assert history.rows_for(roster, uuid4()) == ()
@@ -75,6 +80,34 @@ def test_inspector_history_matches_person_dialog_status_rows_and_refreshes_revis
     earlier = replace(roster, revision_id=previous_id)
     assert history.rows_for(earlier, second.person_id) == ()
     assert database.reads == 2
+
+
+@pytest.mark.parametrize("status,period,card_text", [
+    (MealStatus.STOPPED, InclusiveDateRange(date(2026, 9, 21)),
+     ("석식 중지(월·수)", "2026-09-21부터")),
+    (MealStatus.PAUSED, InclusiveDateRange(date(2026, 9, 21), date(2026, 9, 30)),
+     ("석식 일시중지(월·수)", "2026-09-21 ~ 2026-09-30")),
+])
+def test_weekday_stop_card_changes_only_title_and_period_presentation(status, period, card_text):
+    person = Person(uuid4(), PersonProfile("요일 중지 대상"))
+    revision_id = uuid4()
+    roster = RosterSnapshot(revision_id, persons=(person,))
+    record_time = datetime(2026, 9, 20, tzinfo=UTC)
+    event = StatusEvent(uuid4(), revision_id, person.person_id, Meal.DINNER, status,
+                        period, record_time, weekdays=(0, 2))
+    record = RevisionRecord(
+        RevisionMetadata(revision_id, None, record_time, None, RevisionActor("tester", "sid"),
+                         "요일 중지", RevisionSource.UI),
+        (status_event_audit_change(event),),
+    )
+    database = SimpleNamespace(snapshot=lambda rev: HistoricalSnapshot(rev, {}), revision=lambda _: record)
+
+    row, = InspectorMealHistory(database).rows_for(roster, person.person_id)
+    assert row.card_text == card_text
+    assert row.target == MealHistoryTarget(revision_id, STATUS_EVENT_KIND, event.event_id)
+    original, = build_person_meal_history_rows((record,), person.person_id)
+    assert tuple(row) == (original[0], original[1], original[3])
+    assert original[3].endswith(" (매주 월·수)")
 
 
 def test_nonstatus_history_stays_available_for_archive_without_inspector_card():
@@ -109,8 +142,6 @@ def test_nonstatus_history_stays_available_for_archive_without_inspector_card():
 def test_inspector_cache_load_is_responsive_and_failed_read_can_retry(monkeypatch):
     import os
     from threading import Event, get_ident
-    from types import SimpleNamespace
-    import pytest
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QTimer

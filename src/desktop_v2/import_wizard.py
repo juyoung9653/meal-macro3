@@ -187,6 +187,7 @@ class RosterImportWizard(QDialog):
         self._preview: WorkbookImportPreview | None = None
         self._suggested_profile: StoredImportProfile | None = None
         self._selection: ImportWizardSelection | None = None
+        self.start_empty_requested = False
         self._profile_id = uuid4()
         self._source_kind = "roster-xlsx"
         self._household_rule_id = uuid4()
@@ -220,10 +221,15 @@ class RosterImportWizard(QDialog):
         if getattr(self, "_initial_import_defaults_applied", False):
             return
         self._initial_import_defaults_applied = True
+        self.start_empty_button.show()
         today = QDate.currentDate()
         self.effective_date_edit.setDate(QDate(today.year(), today.month(), 1))
         self.initial_date_note.show()
         self.effective_date_edit.setToolTip(self.initial_date_note.text())
+
+    def _start_empty(self) -> None:
+        self.start_empty_requested = True
+        self.accept()
 
     @property
     def inspection(self) -> WorkbookInspection | None:
@@ -392,6 +398,13 @@ class RosterImportWizard(QDialog):
                 "Excel 내용을 확인하고 제목이 있는 행을 클릭해 헤더로 선택하세요. 파일은 수정하지 않습니다.",
             )
         )
+        self.start_empty_button = QPushButton("빈 명단으로 시작")
+        self.start_empty_button.setObjectName("quietAction")
+        self.start_empty_button.setToolTip("Excel 없이 운영 화면을 열고 대상자를 직접 등록합니다.")
+        self.start_empty_button.setAutoDefault(False)
+        self.start_empty_button.clicked.connect(self._start_empty)
+        self.start_empty_button.hide()
+        layout.addWidget(self.start_empty_button, 0, Qt.AlignmentFlag.AlignLeft)
         form = QFormLayout()
         form.setVerticalSpacing(10)
         self.purpose_combo = QComboBox()
@@ -1828,6 +1841,12 @@ class RosterImportWizard(QDialog):
 
     def _open_correction_dialog(self) -> None:
         if self.correction_table.rowCount() == 0 or self._selection is not None or self.page_stack.currentIndex() != 2:
+            return
+        if self.correction_dialog.isVisible():
+            dialog = self.correction_dialog
+            dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
+            dialog.raise_()
+            dialog.activateWindow()
             return
         self.correction_table.scrollToTop()
         self.correction_table.horizontalScrollBar().setValue(0)

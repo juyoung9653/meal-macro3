@@ -14,6 +14,7 @@ class MoreActionsPanel(QFrame):
         self.setObjectName("moreActionsPanel")
         self.setStyleSheet("""
             QFrame#moreActionsPanel { background: #FFFFFF; border: 1px solid #CAD8DD; border-radius: 5px; }
+            QScrollArea, QWidget#moreActionsContent { background: #FFFFFF; border: none; }
             QToolButton { color: #17313D; background: #FFFFFF; border: none; border-radius: 3px; padding: 6px; text-align: left; }
             QToolButton:hover, QToolButton:focus { background: #EDF3F5; }
             QToolButton:checked { background: #DDF0F2; color: #16788A; }
@@ -26,6 +27,7 @@ class MoreActionsPanel(QFrame):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
+        content.setObjectName("moreActionsContent")
         groups_layout = QVBoxLayout(content)
         groups_layout.setContentsMargins(0, 0, 0, 0)
         groups_layout.setSpacing(3)

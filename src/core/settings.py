@@ -205,7 +205,9 @@ class SettingsManager:
 
     @staticmethod
     def _resource_path(relative_path: str) -> str:
-        """PyInstaller 번들에서는 임시 리소스 루트를 기준으로 경로를 만든다."""
+        """Resolve templates inside a packaged app's extracted resources."""
+        if "__compiled__" in globals():
+            return str(Path(__file__).resolve().parents[2] / relative_path)
         bundle_root = getattr(sys, "_MEIPASS", None)
         if bundle_root:
             return str(Path(bundle_root) / relative_path)

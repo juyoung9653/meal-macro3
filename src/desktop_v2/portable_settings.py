@@ -17,6 +17,9 @@ _SAVE_ERROR = ("공통 설정을 저장하지 못했습니다. 설정 파일을 
 
 
 def application_directory() -> Path:
+    if "__compiled__" in globals():
+        # Nuitka onefile extracts modules to a temporary directory.
+        return Path(sys.argv[0]).resolve().parent
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]

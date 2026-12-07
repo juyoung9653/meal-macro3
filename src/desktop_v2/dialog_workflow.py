@@ -66,7 +66,7 @@ def invoke(method, *args, **kwargs):
     return (yield from steps(owner, *args, **kwargs))
 
 
-def launch(method, *args, workflow_context=None, **kwargs):
+def launch(method, *args, workflow_context=None, reuse_open=False, **kwargs):
     """Retain work on the main window, optionally scoped to a source dialog."""
     widgets = [value for value in (getattr(method, "__self__", None), *args, *kwargs.values())
                if isinstance(value, QWidget)]
@@ -76,7 +76,11 @@ def launch(method, *args, workflow_context=None, **kwargs):
     context = widgets[0] if workflow_context is None else workflow_context
     while owner.parentWidget() is not None:
         owner = owner.parentWidget()
-    run = DialogWorkflow(owner, invoke(method, *args, **kwargs), context=context)
+    key = (method, context, args, kwargs)
+    for active in tuple(getattr(owner, "_dialog_workflows", ())):
+        if active.launch_key == key and active.focus_existing(reuse_open):
+            return active
+    run = DialogWorkflow(owner, invoke(method, *args, **kwargs), context=context, launch_key=key)
     run._manager.submit(run.advance)
     return run
 
@@ -193,9 +197,10 @@ class _DialogManager(QObject):
 
 
 class DialogWorkflow:
-    def __init__(self, owner, steps, *, context=None):
+    def __init__(self, owner, steps, *, context, launch_key):
         self._owner = weakref.ref(owner)
         self.steps = steps
+        self.launch_key = launch_key
         self.request = None
         self.closed = False
         self.error = None
@@ -215,10 +220,29 @@ class DialogWorkflow:
     def owner(self):
         return self._owner()
 
+    def focus_existing(self, reuse_open):
+        if self.request is None:
+            # An earlier launch may still be preparing the first menu window.
+            return reuse_open
+        if not self._finished_connected:
+            return False
+        dialog = self.request.dialog
+        if not isValid(dialog) or not dialog.isVisible():
+            return False
+        if dialog.isMinimized():
+            dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
+        elif not reuse_open or len(self._dialogs) > 1:
+            # A visible later step can stay open while the user picks another job.
+            return False
+        dialog.raise_()
+        dialog.activateWindow()
+        return True
+
     def cancel(self, *_args):
         if self.closed:
             return
         self.closed = True
+        self.launch_key = None
         if not self._advancing:
             self.steps.close()
         self._manager.workflows.discard(self)

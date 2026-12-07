@@ -71,6 +71,7 @@ def test_physical_quantities_both_layouts_styles_merges_and_household_distributi
         assert dinner["H4"].value == "=SUM(E4:E5)"
         assert dinner["E6"].value == "=SUM(E4:E5)"
         assert "B4:B5" in {str(v) for v in dinner.merged_cells.ranges}
+        assert all("I4:I5" in {str(v) for v in sheet.merged_cells.ranges} for sheet in (dinner, lunch))
         assert "F4:H5" in {str(v) for v in lunch.merged_cells.ranges}
         assert lunch["D4"].value == lunch["D5"].value == 1
         assert dinner.print_area == "'26.08.20'!$A$1:$I$6"
@@ -88,6 +89,43 @@ def test_physical_quantities_both_layouts_styles_merges_and_household_distributi
     finally:
         saved.close()
     assert original == {k: Path(p).read_bytes() for k, p in paths().items()}
+
+
+def test_driver_memos_keep_repeated_recipients_and_rich_text_in_both_sheets(tmp_path):
+    from openpyxl.cell.rich_text import TextBlock
+    from src.services.happy_delivery_report import DailyDeliveryRow, DailyDeliverySheet, DeliveryRoute
+
+    heading = "추가\n비고"
+    repeated = f"{heading}\n(동명이인)"
+    rows = (
+        DailyDeliveryRow(DeliveryRoute("가기사", "가동"), dinner=1, lunch=1,
+                         dinner_note=f"신규 8/17~\n가동(아동)\n{repeated}", lunch_note=repeated,
+                         note_headings=(heading,)),
+        DailyDeliveryRow(DeliveryRoute("가기사", "나동"), dinner=1, lunch=1,
+                         dinner_note=repeated, lunch_note=repeated),
+        DailyDeliveryRow(DeliveryRoute("나기사", "다동"), dinner=1, lunch=1,
+                         dinner_note="=1+1", lunch_note="중식 전용"),
+    )
+    report = DailyDeliverySheet(date(2026, 8, 17), rows, 0, 3, 3)
+    output = tmp_path / "memos.xlsx"
+    book = build_happy_report_workbook((report,), paths())
+    book.save(output)
+    book.close()
+    saved = load_workbook(output, rich_text=True)
+    try:
+        for tab, prefix, other in (("26.08.17", "신규 8/17~\n가동(아동)\n", "=1+1"),
+                                   ("중식_26.08.17", "", "중식 전용")):
+            sheet = saved[tab]
+            assert "I4:I5" in {str(item) for item in sheet.merged_cells.ranges}
+            assert [sheet[f"C{r}"].value for r in (4, 5, 6)] == ["가동", "나동", "다동"]
+            assert str(sheet["I4"].value) == f"{prefix}{repeated}\n{repeated}"
+            assert sheet["I5"].value is None
+            assert sheet["I6"].value == other and sheet["I6"].data_type == "s"
+            runs = [run for run in sheet["I4"].value if isinstance(run, TextBlock)]
+            assert "".join(run.text for run in runs) == ("신규 8/17~\n" if prefix else "") + heading + "\n"
+            assert all(run.font.color.rgb == "FFFF0000" for run in runs)
+    finally:
+        saved.close()
 
 
 @pytest.mark.parametrize("delivery_weekdays,expected", [
@@ -108,7 +146,7 @@ def test_breakfast_counts_people_for_bundled_and_split_deliveries(delivery_weekd
         assert report.breakfast_total == 2
         assert [row.breakfast for row in report.rows] == [1, 1]
         assert sum(s.entitlement_count for s in result.shipments) == 2
-        assert result.calculation_manifest["happy_report_contract_version"] == 6
+        assert result.calculation_manifest["happy_report_contract_version"] == 8
         assert result.calculation_manifest["breakfast_quantity_basis"] == "one_per_enrolled_recipient"
 
 

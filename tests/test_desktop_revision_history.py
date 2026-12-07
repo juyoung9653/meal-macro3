@@ -640,7 +640,7 @@ def test_default_builder_shows_roster_headers_and_household_names(app):
     assert model.rowCount() == 1
     assert model.data(model.index(0, 0)) == "김하늘\n김바다"
     assert model.data(model.index(0, 1)) == "저녁"
-    assert model.data(model.index(0, 2)) == "석식 중지\n적용 기간: 2026-10-14 ~ "
+    assert model.data(model.index(0, 2)) == "석식 중지\n적용 기간: 2026-10-14부터 · 종료일 없음"
     assert dialog._detail_table.rowHeight(0) > dialog.fontMetrics().height() * 2
     dialog.close()
     parent.close()

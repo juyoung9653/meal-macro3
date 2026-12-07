@@ -90,13 +90,18 @@ def test_excluded_driver_note_shows_regions_without_increasing_counts(tmp_path, 
             lunch = book["중식_28.02.29"]
             assert data.reports[0].lunch_total == 1
             assert sum(c.value for c in lunch["D"] if type(c.value) is int) == 1
-            box_rows = [r for r in range(4, lunch.max_row) if lunch.cell(r, 2).value == "박스기사"]
-            assert len(box_rows) == int(include_excluded)
+            box_rows = {lunch.cell(r, 3).value: r for r in range(4, lunch.max_row)
+                        if lunch.cell(r, 3).value in ("아동2동", "아동3동")}
+            assert len(box_rows) == 2 * int(include_excluded)
             if include_excluded:
-                r, = box_rows
-                assert lunch.cell(r, 3).value == "아동2동, 아동3동"
-                assert str(lunch.cell(r, 9).value) == "박스 별도\n(아동2, 아동3)"
-                assert all(lunch.cell(r, c).value is None for c in (4, 6, 7, 8, 10))
+                first, last = (box_rows[area] for area in ("아동2동", "아동3동"))
+                assert lunch.cell(first, 2).value == "박스기사"
+                assert {f"B{first}:B{last}", f"I{first}:I{last}"} <= {
+                    str(item) for item in lunch.merged_cells.ranges}
+                assert str(lunch.cell(first, 9).value) == "박스 별도\n(아동2)\n박스 별도\n(아동3)"
+                assert lunch.cell(last, 9).value is None
+                for r in (first, last):
+                    assert all(lunch.cell(r, c).value is None for c in (4, 6, 7, 8, 10))
         if Meal.DINNER in meals:
             dinner = book["28.02.29"]
             assert sum(c.value for c in dinner["E"] if type(c.value) is int) == 3
@@ -112,12 +117,18 @@ def test_status_note_counts_people_with_same_name_and_excludes_unselected_forms(
                    if p.person_id in ids[:2] else replace(p, delivery_settings=(
                        HouseholdDeliverySetting(Meal.DINNER, form="박스"),)) for p in roster.persons)
     enrollments = tuple(replace(e, period=InclusiveDateRange(DAY, None)) for e in roster.enrollments)
-    source = HistoricalSnapshot(source.revision_id, roster_entity_states(
-        replace(roster, persons=people, enrollments=enrollments)))
+    states = roster_entity_states(replace(roster, persons=people, enrollments=enrollments))
+    for person_id in ids:
+        event = StatusEvent(uuid4(), source.revision_id, person_id, Meal.DINNER, MealStatus.DELIVERY,
+                            InclusiveDateRange(DAY), datetime(2028, 2, 1, tzinfo=UTC))
+        states[EntityRef("status.event", event.event_id)] = status_event_state(event)
+    source = HistoricalSnapshot(source.revision_id, states)
     report, = prepare_happy_report_data(source, DAY, DAY, (Meal.DINNER,), delivery_forms=(None,),
         remark_options=ReportRemarkOptions(include_excluded_deliveries=True)).reports
     note = "\n".join(row.dinner_note for row in report.rows)
     assert report.dinner_total == 2
+    assert len(report.rows) == 1
+    assert "배송 2/29~" in note and "신규" not in note
     assert note.count("동명이인") == 2
     assert roster.person(ids[-1]).profile.name not in note
 
@@ -135,8 +146,12 @@ def test_unselected_breakfast_status_is_read_on_each_report_date(tmp_path):
     book = load_workbook(output, rich_text=True)
     try:
         assert all(report.breakfast_total == 0 and report.dinner_total == 3 for report in data.reports)
-        assert str(book["28.02.29"]["I4"].value) == "일시중지\n(아동1)\n배송\n(아동2)\n-\n(아동3)"
-        assert str(book["28.03.01"]["I4"].value) == "배송\n(아동1, 아동2)\n-\n(아동3)"
+        for tab, status in (("28.02.29", "일시중지"), ("28.03.01", "배송")):
+            sheet = book[tab]
+            assert [sheet[f"C{r}"].value for r in (4, 5)] == ["수내동", "정자동"]
+            assert "I4:I5" in {str(item) for item in sheet.merged_cells.ranges}
+            assert str(sheet["I4"].value) == f"배송\n(아동2)\n-\n(아동3)\n{status}\n(아동1)"
+            assert sheet["I5"].value is None
     finally:
         book.close()
 

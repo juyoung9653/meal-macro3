@@ -24,7 +24,7 @@ from .database_credentials import (
 from .file_lock import ExclusiveFileLock, database_lock
 from .encrypted_database import EncryptedDatabase
 from src.storage import backup_snapshot
-from .migrations import CURRENT_SCHEMA_VERSION
+from .migrations import COMPACT_SCHEMA_VERSION
 
 
 BACKUP_EXTENSION = ".mealbackup"
@@ -485,7 +485,7 @@ def backup_has_recovery_password(path: str | Path) -> bool:
 
 def _snapshot_chain(record: BackupRecord, *, records: tuple[BackupRecord, ...] | None = None) -> tuple[BackupRecord, ...]:
     """Resolve immutable IDs in this directory, rejecting ambiguous dependencies."""
-    if not 1 <= record.schema_version <= CURRENT_SCHEMA_VERSION:
+    if not 1 <= record.schema_version <= COMPACT_SCHEMA_VERSION:
         raise BackupFormatError("지원하지 않는 백업 schema version입니다.")
     if record.backup_kind == "full":
         return (record,)
@@ -523,7 +523,7 @@ def _snapshot_chain(record: BackupRecord, *, records: tuple[BackupRecord, ...] |
         if current.backup_id in seen:
             raise BackupIntegrityError("백업 의존 관계가 순환합니다.")
         seen.add(current.backup_id)
-        if not 1 <= current.schema_version <= CURRENT_SCHEMA_VERSION:
+        if not 1 <= current.schema_version <= COMPACT_SCHEMA_VERSION:
             raise BackupFormatError("지원하지 않는 백업 schema version입니다.")
         chain.append(current)
         if current.backup_kind == "full":

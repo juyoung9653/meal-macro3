@@ -1,6 +1,8 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
+from src.domain.delivery_defaults import build_delivery_defaults_revision
 from src.domain.export_security import EXPORT_PASSWORD_SETTING_KIND
 from src.domain.delivery_routing import DRIVER_KIND, ROUTING_EVENT_KIND
 from src.domain.household_shared import HOUSEHOLD_SHARED_KIND
@@ -17,6 +19,7 @@ from src.domain.revisions import (
     RevisionRecord,
     RevisionSource,
 )
+from src.domain.roster import Meal, standard_delivery_defaults
 from src.services.revision_history import build_revision_change_rows
 
 STAMP = datetime(2026, 10, 14, 1, 30, tzinfo=UTC)
@@ -43,6 +46,18 @@ def _record(changes, *, source=RevisionSource.UI, import_batch=False):
             "fingerprint", {}, DAY,
         )
     return RevisionRecord(metadata, tuple(changes), batch)
+
+
+def test_first_saved_delivery_defaults_compare_to_builtin_values_and_show_only_changes():
+    settings = tuple(replace(setting, weekdays=(0, 2, 4)) if setting.meal is Meal.DINNER else setting
+                     for setting in standard_delivery_defaults())
+    record = build_delivery_defaults_revision(uuid4(), None, settings, actor=ACTOR,
+                                              recorded_at=STAMP, revision_id=uuid4())
+    snapshot = HistoricalSnapshot(record.metadata.revision_id, {})
+
+    assert build_revision_change_rows(record, snapshot) == (
+        ("식종별 배송 기본값", "", "석식 제공 요일", "이전: 월·화·수·목\n이후: 월·수·금"),
+    )
 
 
 def test_revision_rows_keep_separate_status_events_and_resolve_deleted_names():
@@ -334,7 +349,7 @@ def test_membership_change_names_old_and_new_households_with_same_dates():
     assert "이전: 이동 대상, 이전 가구원 가구" in text
     assert "이후: 새 가구원, 이동 대상 가구" in text
     assert "과거 가구원" not in text
-    assert "2026-10-01 ~ " in text
+    assert "2026-10-01부터 · 종료일 없음" in text
     assert str(old_home) not in text and str(new_home) not in text
 
 
@@ -370,10 +385,10 @@ def test_matching_status_events_group_meals_with_middle_dots_at_first_position()
 
     assert len(rows) == 5
     assert rows[0][1] == "석식 · 중식"
-    assert rows[0][3] == "석식 · 중식 중지\n적용 기간: 2026-10-16 ~ "
+    assert rows[0][3] == "석식 · 중식 중지\n적용 기간: 2026-10-16부터 · 종료일 없음"
     assert rows[1][2] == "제공기관"  # Unrelated row keeps its ledger position.
     assert rows[2][1] == "석식"  # Same visible name, different person ID.
-    assert rows[3][3].startswith("조식 중지\n적용 기간: 2026-10-16 ~ \n사유: 보호자 요청")
+    assert rows[3][3].startswith("조식 중지\n적용 기간: 2026-10-16부터 · 종료일 없음\n사유: 보호자 요청")
     assert rows[4][1] == "석식"  # A second event for one meal remains visible.
 
 
@@ -394,7 +409,7 @@ def test_status_update_and_delete_keep_before_after_event_details():
     assert len(rows) == 2
     assert rows[0][3].startswith("석식 중지 수정\n이전:\n상태: 일시중지")
     assert "적용 기간: 2026-10-16 ~ 2026-10-19" in rows[0][3]
-    assert "이후:\n상태: 중지\n적용 기간: 2026-10-16 ~ " in rows[0][3]
+    assert "이후:\n상태: 중지\n적용 기간: 2026-10-16부터 · 종료일 없음" in rows[0][3]
     assert rows[1][3].startswith("석식 일시중지 기록 삭제\n이전:\n상태: 일시중지")
     assert "사유: 보호자 요청" in rows[1][3]
 
@@ -452,6 +467,7 @@ def test_household_target_lists_only_members_active_on_effective_date():
     rows = build_revision_change_rows(record, snapshot)
 
     assert rows[0][0] == "김하늘\n이수민"
+    assert rows[0][2:] == ("석식 제공 요일", "이전: 기본 요일 사용\n이후: 월")
     assert "과거 가구원" not in repr(rows)
     assert "미래 가구원" not in repr(rows)
 
@@ -491,7 +507,7 @@ def test_identical_household_edits_merge_only_changed_people_in_same_home():
 def test_household_target_preserves_two_members_with_the_same_name():
     home, first, second = uuid4(), uuid4(), uuid4()
     change = AuditChange(HOUSEHOLD_KIND, home, ChangeOperation.UPDATE,
-                         {"delivery_settings": []}, {"delivery_settings": [{"meal": "석식"}]})
+                         {"delivery_settings": []}, {"delivery_settings": [{"meal": "석식", "form": "대체식"}]})
     record = _record((change,))
     snapshot = HistoricalSnapshot(record.metadata.revision_id, {
         EntityRef(PERSON_KIND, first): {"name": "김하늘"},
@@ -642,7 +658,7 @@ def test_row_add_and_delete_show_meal_period_and_actual_assignment_columns():
     })
 
     assert rows == (
-        ("김하늘", "석식", "저녁", "이전: 미지정\n이후: 적용 기간: 2026-10-14 ~ "),
+        ("김하늘", "석식", "저녁", "이전: 미지정\n이후: 적용 기간: 2026-10-14부터 · 종료일 없음"),
         ("김하늘", "석식", "배송담당", "석식\n이전: 미지정\n이후: 박기사"),
         ("김하늘", "석식", "순서", "석식\n이전: 미지정\n이후: 001"),
         ("김하늘", "석식", "배송담당", "석식\n이전: 박기사\n이후: 미지정"),

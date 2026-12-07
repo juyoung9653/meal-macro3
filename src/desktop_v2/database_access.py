@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .user_messages import user_error
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -97,6 +98,34 @@ class _DatabaseAccessDialog(QDialog):
         if self._reservation is not None:
             self._reservation.close()
             self._reservation = None
+
+    def _open_existing(self, path: Path, password: str, backup_directory: Path | None,
+                       *, first_setup: bool = False) -> bool:
+        prefix = ""
+        try:
+            # Keep publication provisional while saving both paths on the UI thread.
+            with ExitStack() as pending:
+                session = run_startup_task(
+                    lambda: pending.enter_context(DatabaseSession.startup_session(
+                        path, password, backup_directory=backup_directory, _lock=self._reservation,
+                    )),
+                    message="운영 파일을 확인하고 필요한 경우 압축 사본과 백업을 준비하는 중입니다.",
+                    parent=self,
+                )
+                converted = session.path != path
+                if first_setup and not converted:
+                    self.backup_result = run_startup_task(
+                        session.try_backup_now, message="기존 운영 자료의 자동 백업을 준비하는 중입니다.", parent=self,
+                    )
+                if self._settings is not None and (converted or first_setup):
+                    prefix = "운영 파일과 백업 경로를 저장하지 못했습니다. "
+                    self._settings.save_paths(session.path, session.backup_directory)
+        except Exception as error:
+            self._show_error(prefix + user_error(error))
+            return False
+        self._session = session
+        self._reservation = None  # Transferred for compact DBs, released after conversion.
+        return True
 
     def done(self, result: int) -> None:
         if result != QDialog.DialogCode.Accepted:
@@ -311,7 +340,7 @@ class CreateDatabaseDialog(_DatabaseAccessDialog):
         )
         self._add_show_passwords((self.user_password_edit,))
         self.submit_button = self._add_actions(
-            "설정 완료하고 명단 옮기기",
+            "설정 완료",
             self._submit,
         )
         self.open_existing_radio.toggled.connect(self._change_mode)
@@ -327,16 +356,16 @@ class CreateDatabaseDialog(_DatabaseAccessDialog):
         existing = self.open_existing_radio.isChecked()
         self.database_browse_button.setText("파일 선택" if existing else "위치 선택")
         self.mode_note.setText(
-            "기존 명단·설정·이력을 그대로 사용합니다. 운영 파일과 함께 받은 "
-            "비밀번호 정보 파일(.credentials.json)을 같은 폴더에 두세요."
+            "운영 파일과 비밀번호 정보 파일(.credentials.json)을 같은 폴더에 두세요. "
+            "예전 형식은 원본을 보관하고 새 압축 사본으로 자동 전환합니다."
             if existing else
-            "새 비밀번호로 빈 운영 파일을 만든 뒤 Excel 명단을 불러옵니다."
+            "다음 화면에서 빈 명단으로 시작하거나 Excel 명단을 불러올 수 있습니다."
         )
         self.user_password_edit.setPlaceholderText(
             "선택한 운영 파일의 기존 비밀번호" if existing else "새로 사용할 비밀번호"
         )
         self.submit_button.setText(
-            "기존 운영 파일 열기" if existing else "설정 완료하고 명단 옮기기"
+            "기존 운영 파일 열기" if existing else "설정 완료"
         )
 
     def _browse_database(self) -> None:
@@ -389,31 +418,19 @@ class CreateDatabaseDialog(_DatabaseAccessDialog):
             self._show_error("선택한 자동 백업 폴더가 없습니다.")
             return
         user_password = self.user_password_edit.text()
-        existing = self.open_existing_radio.isChecked()
+        if self.open_existing_radio.isChecked():
+            if self._open_existing(database_path, user_password, backup_directory, first_setup=True):
+                self.accept()
+            return
         try:
-            if existing:
-                session = run_startup_task(
-                    lambda: DatabaseSession.open(
-                        database_path, user_password, backup_directory=backup_directory,
-                    ),
-                    message="선택한 운영 파일의 비밀번호와 저장 자료를 확인하는 중입니다.",
-                    parent=self,
-                )
-            else:
-                session = DatabaseSession.create(
-                    database_path,
-                    user_password,
-                    backup_directory=backup_directory,
-                )
+            session = DatabaseSession.create(
+                database_path, user_password, backup_directory=backup_directory, compact=True,
+            )
         except Exception as error:
-            self._show_error(user_error(error) if existing else _friendly_error(error))
+            self._show_error(_friendly_error(error))
             return
         self._session = session
-        self.backup_result = (
-            run_startup_task(session.try_backup_now,
-                             message="기존 운영 자료의 자동 백업을 준비하는 중입니다.", parent=self)
-            if existing else session.try_backup_now()
-        )
+        self.backup_result = session.try_backup_now()
         try:
             if self._settings is not None:
                 self._settings.save_paths(database_path, backup_directory)
@@ -421,8 +438,7 @@ class CreateDatabaseDialog(_DatabaseAccessDialog):
             session.close()
             self._session = None
             self._show_error(
-                ("운영 파일을 열었지만 사용할 경로를 기억하지 못했습니다. 다시 선택해주세요. "
-                 if existing else "운영 파일은 생성됐지만 경로 설정을 저장하지 못했습니다. 파일을 보존했습니다. ")
+                "운영 파일은 생성됐지만 경로 설정을 저장하지 못했습니다. 파일을 보존했습니다. "
                 + user_error(error)
             )
             return
@@ -435,8 +451,10 @@ class LoginDialog(_DatabaseAccessDialog):
         database_path: str | Path,
         *,
         backup_directory: str | Path | None = None,
+        settings: DesktopStorageSettings | None = None,
         parent: QWidget | None = None,
     ) -> None:
+        self._settings = settings
         self._database_path = Path(database_path).resolve()
         self._backup_directory = (
             None if backup_directory is None else Path(backup_directory).resolve()
@@ -444,7 +462,7 @@ class LoginDialog(_DatabaseAccessDialog):
         super().__init__(
             window_title="급식 배송 운영 열기",
             title="운영 파일 열기",
-            subtitle=f"{self._database_path.name}의 비밀번호를 입력해주세요.",
+            subtitle=f"{self._database_path.name}의 비밀번호를 입력해주세요. 예전 형식은 처음 열 때 압축 사본으로 전환합니다.",
             rail_title="오늘의 운영을 이어갑니다",
             rail_copy="명단과 배송 이력은 지정된 암호화 데이터 파일에서 불러옵니다.",
             route_stops=(
@@ -469,23 +487,10 @@ class LoginDialog(_DatabaseAccessDialog):
     def _submit(self) -> None:
         self._clear_error()
         password = self.password_edit.text()
-        try:
-            self._session = run_startup_task(
-                lambda: DatabaseSession.open(
-                    self._database_path,
-                    password,
-                    backup_directory=self._backup_directory,
-                    _lock=self._reservation,
-                ),
-                message="암호화된 운영 파일을 확인하고 연결하는 중입니다.",
-                parent=self,
-            )
-        except Exception as error:
-            self._show_error(_friendly_error(error))
+        if not self._open_existing(self._database_path, password, self._backup_directory):
             self.password_edit.selectAll()
             self.password_edit.setFocus()
             return
-        self._reservation = None  # Session now owns the handle.
         self.accept()
 
 def relocate_database(
@@ -493,6 +498,8 @@ def relocate_database(
     destination: str | Path,
     password: str,
     settings: DesktopStorageSettings,
+    *,
+    compact: bool = False,
 ) -> Path:
     """Install a verified snapshot at a new path, then remember it for startup."""
     target = Path(destination).resolve()
@@ -504,6 +511,11 @@ def relocate_database(
         raise ValueError("운영 데이터를 저장할 폴더가 없습니다.")
     lock = database_lock(target).acquire()
     try:
+        if compact:
+            backup_dir = session.create_compact_copy(target, password)
+            settings.save_paths(target, backup_dir)
+            session.retain_lock(lock)
+            return target
         backup = session.backup_now()
         restore_backup_with_user_password(backup.path, target, password, _lock=lock, relocating=True)
         try:
@@ -560,7 +572,23 @@ class DatabaseLocationDialog(_DatabaseAccessDialog):
         self.password_edit.setObjectName("databaseLocationPasswordEdit")
         self._add_password_field("현재 운영 파일 비밀번호", self.password_edit)
         self._add_show_passwords((self.password_edit,))
+        self.compact_copy = QCheckBox("변경 이력을 압축한 사본으로 전환")
+        self._content.addWidget(self.compact_copy)
+        self.copy_note = _help_label("원본과 기존 백업을 보존합니다. 새 파일 옆에 ‘파일명-백업’ 폴더를 만듭니다. "
+                                     "압축 파일은 압축 기능이 있는 실행 파일로 열어주세요.")
+        self._content.addWidget(self.copy_note)
+        self.copy_note.hide()
         self.submit_button = self._add_actions("위치 변경 후 종료", self._submit)
+        self.compact_copy.toggled.connect(self._set_copy_mode)
+
+    def _set_copy_mode(self, compact: bool) -> None:
+        source = self._source_session.path
+        suggested = (source.with_name(source.stem + "-moved.sqlite3"),
+                     source.with_name(source.stem + "-압축.sqlite3"))
+        if self.destination_path_edit.text() in map(str, suggested):
+            self.destination_path_edit.setText(str(suggested[1 if compact else 0]))
+        self.copy_note.setVisible(compact)
+        self.submit_button.setText("압축 사본으로 전환 후 종료" if compact else "위치 변경 후 종료")
 
     def _browse_destination(self) -> None:
         filename, _filter = QFileDialog.getSaveFileName(
@@ -582,12 +610,15 @@ class DatabaseLocationDialog(_DatabaseAccessDialog):
             self._show_error("새 운영 데이터 파일 위치를 선택해주세요.")
             return
         try:
-            relocate_database(
-                self._source_session,
-                destination,
-                self.password_edit.text(),
-                self._settings,
-            )
+            password = self.password_edit.text()
+            if self.compact_copy.isChecked():
+                run_progress_task(
+                    lambda: relocate_database(self._source_session, destination, password, self._settings, compact=True),
+                    title="압축 사본으로 전환", message="변경 이력을 압축하고 새 운영 파일과 백업을 확인하는 중입니다.",
+                    parent=self,
+                )
+            else:
+                relocate_database(self._source_session, destination, password, self._settings)
         except Exception as error:
             self._show_error(_friendly_error(error))
             return

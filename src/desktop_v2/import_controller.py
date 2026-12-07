@@ -1,4 +1,4 @@
-"""Application controller for the mandatory first roster import."""
+"""Initialize a roster or import a reviewed workbook."""
 
 from __future__ import annotations
 
@@ -22,7 +22,10 @@ from uuid import UUID, uuid4
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QWidget
 
-from src.domain.revisions import RevisionActor
+from src.domain.delivery_defaults import DELIVERY_DEFAULTS_ID, DELIVERY_DEFAULTS_KIND, delivery_defaults_state
+from src.domain.revisions import (
+    AuditChange, ChangeOperation, RevisionActor, RevisionMetadata, RevisionRecord, RevisionSource,
+)
 from src.domain.roster import Meal, RosterSnapshot
 from src.domain.projections import status_events_from_historical_snapshot
 from src.domain.status import MealStatus, resolve_status_history
@@ -148,6 +151,8 @@ class GuidedRosterImportController:
             wizard.set_initial_import_defaults()
         if (yield DialogRequest(wizard, self._session)) != QDialog.DialogCode.Accepted:
             return GuidedImportOutcome(GuidedImportStatus.CANCELLED)
+        if current_roster is None and getattr(wizard, "start_empty_requested", False):
+            return self._start_empty(parent)
         selection = wizard.selection()
         purpose = getattr(selection, "purpose", ImportPurpose.DATABASE)
         from src.importing.vacation_lunch import LunchDuplicatePolicy
@@ -286,14 +291,7 @@ class GuidedRosterImportController:
                 + user_error(error),
             )
             return GuidedImportOutcome(GuidedImportStatus.FAILED)
-        if backup_result.warning_required:
-            self._message_box.warning(
-                parent,
-                "명단은 저장됐지만 자동 백업에 실패했습니다",
-                "명단과 변경 이력은 운영 데이터에 정상 저장되었습니다. "
-                "백업 폴더 연결을 확인한 뒤 프로그램에서 백업을 다시 실행해주세요.\n\n"
-                + user_error(backup_result.error),
-            )
+        self._warn_if_backup_failed(parent, backup_result)
         if purpose is ImportPurpose.VACATION_LUNCH and current_roster is not None:
             lunch = prepared.record.metadata.decisions["vacation_lunch"]
             present_ids = {UUID(value) for value in lunch["present"]}
@@ -314,6 +312,36 @@ class GuidedRosterImportController:
             committed_roster_after_save(self._session, prepared.result.snapshot),
             backup_result,
         )
+
+    def _start_empty(self, parent) -> GuidedImportOutcome:
+        roster = RosterSnapshot(uuid4())
+        try:
+            metadata = RevisionMetadata(
+                roster.revision_id, None, datetime.now(UTC), None,
+                self._actor_provider(), "빈 명단으로 시작", RevisionSource.UI,
+            )
+            defaults = AuditChange(
+                DELIVERY_DEFAULTS_KIND, DELIVERY_DEFAULTS_ID, ChangeOperation.INSERT,
+                None, delivery_defaults_state(roster.delivery_defaults),
+            )
+            backup = save_revision(self._session, RevisionRecord(metadata, (defaults,)), parent=parent)
+        except Exception as error:
+            self._message_box.critical(parent, "빈 명단을 저장하지 못했습니다", user_error(error))
+            return GuidedImportOutcome(GuidedImportStatus.FAILED)
+        self._warn_if_backup_failed(parent, backup)
+        return GuidedImportOutcome(
+            GuidedImportStatus.COMPLETED, committed_roster_after_save(self._session, roster), backup,
+        )
+
+    def _warn_if_backup_failed(self, parent, backup_result):
+        if backup_result.warning_required:
+            self._message_box.warning(
+                parent,
+                "명단은 저장됐지만 자동 백업에 실패했습니다",
+                "명단과 변경 이력은 운영 데이터에 정상 저장되었습니다. "
+                "백업 폴더 연결을 확인한 뒤 프로그램에서 백업을 다시 실행해주세요.\n\n"
+                + user_error(backup_result.error),
+            )
 
     def _export_value_conflicts(self, parent, snapshot):
         from src.domain.export_security import require_export_password_setting
@@ -407,7 +435,7 @@ class GuidedRosterImportController:
 
 
 class GuidedInitialImportController(GuidedRosterImportController):
-    """Do not expose a blank roster; cancel returns to the startup boundary."""
+    """Initialize an unused operating file from Excel or as an empty roster."""
 
     def run(self, parent: QWidget | None = None) -> GuidedImportOutcome:
         if self._session.database.current_roster() is not None:

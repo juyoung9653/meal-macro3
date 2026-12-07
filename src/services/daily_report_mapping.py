@@ -51,8 +51,10 @@ class DailyReportMapping:
     def for_meal(self, meal):
         return _MappedRouting(self, meal)
 
-    def remarks_for(self, histories, day, meal, shipments, allowed_forms, presences):
-        actions = status_remark_actions(self.roster, histories, day, meal, shipments, allowed_forms)
+    def remarks_for(self, histories, day, meal, shipments, allowed_forms, presences, *,
+                    actions=None, group_for=None):
+        if actions is None:
+            actions = status_remark_actions(self.roster, histories, day, meal, shipments, allowed_forms)
         delivered = {presence.person_id for presence in presences}
         history_actions = {}
         notes = {}
@@ -70,10 +72,11 @@ class DailyReportMapping:
                     history_actions[person_id] = str(value)
                 elif person_id in delivered:
                     text = f"{values['address']} · {value}" if values["address"] else str(value)
-                    notes.setdefault(values["driver"], {}).setdefault(text, None)
+                    group = values["driver"] if group_for is None else group_for(person_id)
+                    notes.setdefault(group, {}).setdefault(text, None)
                 break
         history = build_status_remarks(self.roster, self.for_meal(meal), histories, day, meal,
-                                       shipments, allowed_forms, actions=history_actions)
+                                       shipments, allowed_forms, actions=history_actions, group_for=group_for)
         return {driver: "\n".join(filter(None, (history.get(driver, ""), "\n".join(notes.get(driver, {})))))
                 for driver in dict.fromkeys((*history, *notes))}
 

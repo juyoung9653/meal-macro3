@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from src.domain.revision_visibility import effective_history_revisions
@@ -22,7 +22,7 @@ MealHistoryRow = tuple[str, str, str, str, str, str, str]
 def meal_status_summary(event: StatusEvent) -> tuple[str, str, str]:
     """Format the three status fields shared by personal history surfaces."""
     category = {
-        MealStatus.DELIVERY: "시작",
+        MealStatus.DELIVERY: "배송",
         MealStatus.PAUSED: "일시중지",
         MealStatus.STOPPED: "중지",
     }[event.status]
@@ -48,6 +48,7 @@ def build_person_meal_history_rows(
 class MealHistoryEntry:
     row: MealHistoryRow
     target: MealHistoryTarget
+    status_event: StatusEvent | None = field(default=None, kw_only=True, compare=False, repr=False)
 
 
 def build_meal_history_rows_by_person(revisions):
@@ -82,7 +83,9 @@ def build_meal_history_entries_by_person(revisions):
             if target not in cancelled:
                 meal, category, period = meal_status_summary(event)
                 channel, memo = corrections.get(target, (intake, note))
-                rows[event.person_id].append(MealHistoryEntry((meal, category, channel, period, memo, *details), target))
+                rows[event.person_id].append(MealHistoryEntry(
+                    (meal, category, channel, period, memo, *details), target, status_event=event,
+                ))
         added = metadata.decisions.get("roster_row_change")
         if (metadata.source is not RevisionSource.UI
                 or not isinstance(added, Mapping) or added.get("operation") != "add"):

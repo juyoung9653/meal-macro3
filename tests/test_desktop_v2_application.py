@@ -52,7 +52,7 @@ from src.desktop_v2.school_calendar_edit import (
 )
 from src.desktop_v2.portable_settings import DesktopStorageSettings
 from src.desktop_v2.revision_history import GlobalRevisionHistoryDialog
-from src.desktop_v2.roster_row_edit import RosterRowEditController
+from src.desktop_v2.roster_row_edit import RosterRowCreateDialog, RosterRowEditController
 from src.desktop_v2.roster_window import RosterWindow
 from src.desktop_v2.settings_hub import SettingsAction
 from src.domain.meal_status_changes import build_meal_status_revision
@@ -915,6 +915,71 @@ def test_startup_cancel_does_not_construct_or_show_blank_roster(
     assert outcome.session is None
     with pytest.raises(RuntimeError, match="닫혔습니다"):
         _ = session.database
+
+
+@pytest.mark.parametrize("first_entry", ["manual", "excel"])
+def test_empty_start_opens_roster_and_accepts_first_entry(app, tmp_path, first_entry):
+    _Messages.reset()
+    session = _session(tmp_path)
+    path = session.path
+    actor = RevisionActor("tester", "test")
+
+    class EmptyWizard(RosterImportWizard):
+        def exec(self):
+            assert not self.start_empty_button.isHidden()
+            self.start_empty_button.click()
+            return self.result()
+
+    settings = QSettings(str(tmp_path / "view.ini"), QSettings.IniFormat)
+    controller = DesktopStartupController(
+        settings=SimpleNamespace(database_path=None),
+        create_dialog_type=lambda **kwargs: SimpleNamespace(
+            session=session, exec=lambda: QDialog.DialogCode.Accepted,
+        ),
+        guided_controller_type=lambda opened: GuidedInitialImportController(
+            opened, wizard_type=EmptyWizard, actor_provider=lambda: actor, message_box=_Messages,
+        ),
+        roster_window_type=lambda *args, **kwargs: RosterWindow(
+            *args, **kwargs, column_settings=settings, inactive_settings=settings,
+        ),
+        message_box=_Messages,
+    )
+    outcome = controller.start()
+    try:
+        assert outcome.ready, _Messages.critical_calls
+        assert outcome.window.roster.persons == ()
+        first = session.database.latest_revision()
+        assert first.metadata.parent_revision_id is None and first.import_batch is None
+    finally:
+        outcome.close()
+
+    backup, = (tmp_path / "backups").glob("*.mealreplica")
+    with DatabaseSession.restore_and_open_with_user_password(
+        backup, tmp_path / "restored.sqlite3", "user-password",
+    ) as restored:
+        assert restored.database.current_roster().revision_id == first.metadata.revision_id
+        assert restored.database.current_roster().persons == ()
+
+    with DatabaseSession.open(path, "user-password") as reopened:
+        if first_entry == "manual":
+            class FirstPerson(RosterRowCreateDialog):
+                def exec(self):
+                    self._editors["name"].setText("첫 대상자")
+                    self._accept_valid()
+                    return self.result()
+            saved = RosterRowEditController(
+                reopened, dialog_type=FirstPerson, actor_provider=lambda: actor, message_box=_Messages,
+            ).add(Meal.LUNCH)
+        else:
+            saved = GuidedRosterImportController(
+                reopened, wizard_type=_wizard_type(_selection(tmp_path)),
+                actor_provider=lambda: actor, message_box=_Messages,
+            ).run()
+        assert saved.completed, _Messages.critical_calls
+        assert reopened.database.latest_revision().metadata.parent_revision_id == first.metadata.revision_id
+    with DatabaseSession.open(path, "user-password") as reopened:
+        person, = reopened.database.current_roster().persons
+        assert person.profile.name == ("첫 대상자" if first_entry == "manual" else "홍길동")
 
 
 def test_startup_reopens_roster_after_deleting_last_person(app, tmp_path):

@@ -1917,7 +1917,7 @@ class RosterWindow(QMainWindow):
         self._archive_threshold_button = QPushButton("보관 기준 설정")
         self._archive_threshold_button.setObjectName("quietAction")
         self._archive_threshold_button.setToolTip("장기 미배송 보관 기준 일수를 변경합니다")
-        self._archive_threshold_button.clicked.connect(lambda: launch(self._show_archive_threshold))
+        self._archive_threshold_button.clicked.connect(lambda: launch(self._show_archive_threshold, reuse_open=True))
         self._archive_threshold_button.hide()
         filter_notice.addWidget(self._archive_threshold_button)
         self._archive_exit_button = QPushButton("나가기")
@@ -2103,7 +2103,7 @@ class RosterWindow(QMainWindow):
                  "전체 명단·민원·정보 및 식종 변경 이력을 Excel로 저장합니다"),
             )),
             ("기사 관리", (
-                ("_driver_households_action", "배송순서관리", lambda: launch(self._show_driver_households),
+                ("_driver_households_action", "배송순서관리", lambda: launch(self._show_driver_households, reuse_open=True),
                  "기사 한 명을 선택하고 행을 드래그해 배송순서를 저장합니다"),
                 ("_drivers_action", "기사 관리", self.drivers_requested.emit,
                  "배송기사 등록·연락처와 일일식수에 표시할 기사 순서를 관리합니다"),
@@ -2137,14 +2137,14 @@ class RosterWindow(QMainWindow):
                 action.triggered.connect(callback)
                 setattr(self, attribute, action)
         self._export_action = QAction("Excel 내보내기", self)
-        self._export_action.triggered.connect(lambda: launch(self._show_export_choices))
+        self._export_action.triggered.connect(lambda: launch(self._show_export_choices, reuse_open=True))
         self._monthly_overview_action = QAction("월별 조회", self)
         self._monthly_overview_action.triggered.connect(self.monthly_overview_requested.emit)
         self._operating_schedule_action = QAction("운영 일정", self)
-        self._operating_schedule_action.triggered.connect(lambda: launch(self._show_operating_schedule))
+        self._operating_schedule_action.triggered.connect(lambda: launch(self._show_operating_schedule, reuse_open=True))
         self._columns_action.setText("칼럼 관리")
         self._columns_action.triggered.disconnect()
-        self._columns_action.triggered.connect(lambda: launch(self._show_column_manager))
+        self._columns_action.triggered.connect(lambda: launch(self._show_column_manager, reuse_open=True))
         self._archive_action = QAction("장기 미배송 보관함", self)
         self._archive_action.setCheckable(True)
         self._archive_action.toggled.connect(lambda _checked: self._refresh_archive())
@@ -3353,8 +3353,8 @@ class RosterWindow(QMainWindow):
         )
         for row in rows:
             if isinstance(row, MealHistoryRow):
-                title = f"{row.meal} · {row.category}"
-                period = f"접수 경로 {row.intake_channel}\n기간 {row.period}"
+                title, card_period = row.card_text
+                period = f"접수 경로 {row.intake_channel}\n기간 {card_period}"
                 if row.note:
                     period += f"\n비고 {row.note}"
                 tooltip = f"{title}\n{period}"
@@ -3426,7 +3426,7 @@ class RosterWindow(QMainWindow):
             for history in (self._histories.get((person.person_id, meal)),)
             for event in (history.events if history is not None else ())
         ]
-        return tuple(MealHistoryRow(*meal_status_summary(event)) for _, event in sorted(
+        return tuple(MealHistoryRow(*meal_status_summary(event), status_event=event) for _, event in sorted(
             history_events,
             key=lambda item: item[1].recorded_at,
             reverse=True,

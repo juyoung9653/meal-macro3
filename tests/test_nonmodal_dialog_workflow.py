@@ -149,6 +149,43 @@ def _open_person(window, person_id):
     return dialog
 
 
+def test_reopening_settings_restores_same_tab_and_releases_closed_window(app, operating_window):
+    from src.desktop_v2.settings_hub import SettingsHubDialog
+    _, window, _ = operating_window
+    window._settings_action.trigger()
+    dialog = window.findChild(SettingsHubDialog)
+    dialog.tabs.setCurrentIndex(2)
+    dialog.showMaximized()
+    dialog.showMinimized()
+    app.processEvents()
+    window._settings_action.trigger()
+    app.processEvents()
+    assert not dialog.isMinimized() and dialog.isMaximized()
+    assert dialog.tabs.currentIndex() == 2
+    window._settings_action.trigger()
+    assert window.findChildren(SettingsHubDialog) == [dialog]
+    dialog.reject()
+    app.processEvents()
+    window._settings_action.trigger()
+    fresh, = [item for item in window.findChildren(SettingsHubDialog) if item.isVisible()]
+    assert fresh is not dialog
+
+
+def test_reopening_minimized_edit_restores_only_requested_person(app, operating_window):
+    _, window, roster = operating_window
+    first, second = roster.persons
+    editor = _open_person(window, first.person_id)
+    editor._editors["name"].setText("unsaved draft")
+    editor.showMinimized()
+    other = _open_person(window, second.person_id)
+    other.showMinimized()
+    window.person_edit_requested.emit(first.person_id)
+    app.processEvents()
+    assert not editor.isMinimized() and other.isMinimized()
+    assert editor._editors["name"].text() == "unsaved draft"
+    assert len(window.findChildren(PersonProfileEditDialog)) == 2
+
+
 def test_real_person_dialog_keeps_target_and_main_date_editable(app, operating_window):
     session, window, roster = operating_window
     first, second = roster.persons

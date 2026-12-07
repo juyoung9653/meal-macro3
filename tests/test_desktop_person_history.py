@@ -139,8 +139,8 @@ def _status_revision(status, starts_on, ends_on, *, number=1):
 
 
 @pytest.mark.parametrize(("status", "category", "ends_on", "expected"), (
-    (MealStatus.DELIVERY, "시작", None, "2026-10-01 ~ "),
-    (MealStatus.DELIVERY, "시작", date(2026, 10, 31), "2026-10-01 ~ "),
+    (MealStatus.DELIVERY, "배송", None, "2026-10-01 ~ "),
+    (MealStatus.DELIVERY, "배송", date(2026, 10, 31), "2026-10-01 ~ "),
     (MealStatus.STOPPED, "중지", None, "2026-10-01 ~ "),
     (MealStatus.STOPPED, "중지", date(2026, 10, 31), "2026-10-01 ~ "),
     (MealStatus.PAUSED, "일시중지", date(2026, 10, 5), "2026-10-01 ~ 2026-10-05"),
@@ -198,7 +198,7 @@ def test_meal_history_keeps_affirmative_updates_and_uses_oldest_first_order():
         before=original.changes[0].after,
     ),))
     rows = build_person_meal_history_rows((updated, original), _roster().persons[0].person_id)
-    assert tuple(row[1] for row in rows) == ("시작", "중지")
+    assert tuple(row[1] for row in rows) == ("배송", "중지")
     assert rows[1][3] == "2026-10-12 ~ "
     assert tuple(row[6] for row in rows) == ("20261014-001", "20261014-002")
 

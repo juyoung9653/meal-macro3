@@ -111,3 +111,45 @@ def test_sunday_week_setting_changes_weekly_facts_but_preserves_month_charge():
     assert new.billing == old.billing and new.entitlements == old.entitlements
     assert old.batch.deliveries[0].weekly[0].end_date == date(2026, 10, 4)
     assert new.batch.deliveries[0].weekly[0].end_date == date(2026, 10, 3)
+
+
+@pytest.mark.parametrize("state,expected", (
+    (None, (False, True)),
+    ({"include_next_month": False}, (False, True)),
+    ({"sunday_week_start": False}, (False, False)),
+    ({"sunday_week_start": True}, (True, True)),
+    ({"sunday_week_start": True, "lunchbox_sunday_week_start": False}, (True, False)),
+))
+def test_week_start_defaults_and_legacy_common_preference(state, expected):
+    from src.domain.invoice_settings import INVOICE_SETTINGS_ID, INVOICE_SETTINGS_KIND
+    source, _ = _snapshot()
+    entities = dict(source.entities)
+    if state is not None:
+        entities[EntityRef(INVOICE_SETTINGS_KIND, INVOICE_SETTINGS_ID)] = state
+    snapshot = HistoricalSnapshot(source.revision_id, entities)
+    settings = invoice_settings_from_snapshot(snapshot)
+    assert tuple(settings.week_starts_on_sunday(profile) for profile in ("급식", "행복도시락")) == expected
+    results = tuple(prepare_monthly_document_data(snapshot, date(2026, 10, 1), date(2026, 10, 31),
+        (Meal.BREAKFAST, Meal.DINNER), template_profile=profile) for profile in ("급식", "행복도시락"))
+    assert results[0].billing == results[1].billing
+    assert results[0].entitlements == results[1].entitlements
+    for result, sunday_start in zip(results, expected):
+        assert result.calculation_manifest["week_starts_on"] == ("sunday" if sunday_start else "monday")
+        assert result.batch.deliveries[0].weekly[0].end_date == date(2026, 10, 3 if sunday_start else 4)
+
+
+def test_dialog_edits_each_profile_week_independently():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from src.desktop_v2.invoice_settings import InvoiceSettingsDialog
+    app = QApplication.instance() or QApplication([])
+    dialog = InvoiceSettingsDialog(InvoiceSettings(), columns={"급식": ["평일중식중지=>초1-2,고3"], "행복도시락": ["비고"]})
+    try:
+        assert dialog.week_starts["급식"].currentData() is False
+        assert dialog.week_starts["행복도시락"].currentData() is True
+        dialog.week_starts["급식"].setCurrentIndex(1)
+        dialog.week_starts["행복도시락"].setCurrentIndex(0)
+        assert dialog.selection() == InvoiceSettings(sunday_week_start=True, lunchbox_sunday_week_start=False)
+    finally:
+        dialog.close()

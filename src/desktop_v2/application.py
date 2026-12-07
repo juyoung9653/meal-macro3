@@ -1,4 +1,4 @@
-"""Startup coordinator that gates the roster window behind a real first import."""
+"""Open the operating file and prepare its roster window."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ class _StartupPreparation:
 
 
 class DesktopStartupController:
-    """Create/login, mandatory import, then and only then construct the roster UI."""
+    """Open or initialize the roster before constructing the operating window."""
 
     def __init__(
         self,
@@ -288,10 +288,10 @@ class DesktopStartupController:
                 )
                 return DesktopStartupOutcome(status)
             roster = outcome.roster
-            if roster is not None and roster.persons:
+            if roster is not None:
                 preparation = self._startup_task_runner(
                     lambda: self._prepare_startup(session, roster),
-                    message="가져온 명단과 변경 이력을 읽고 운영 화면을 준비하는 중입니다.",
+                    message="저장한 명단과 변경 이력을 읽고 운영 화면을 준비하는 중입니다.",
                     parent=parent,
                 )
         if preparation is None:
@@ -299,7 +299,7 @@ class DesktopStartupController:
             self._message_box.critical(
                 parent,
                 "명단이 아직 없습니다",
-                "기존 Excel 명단 불러오기를 완료해야 운영 화면을 열 수 있습니다.",
+                "운영 파일을 다시 열고 빈 명단으로 시작하거나 Excel 명단을 불러와주세요.",
             )
             return DesktopStartupOutcome(StartupStatus.ONBOARDING_PENDING)
 
@@ -342,15 +342,15 @@ class DesktopStartupController:
             )
         for signal_name, handler in (
             ("complaint_requested", lambda person_id, meal: launch(self._run_complaint, session, window, person_id, meal)),
-            ("database_export_requested", lambda: launch(self._run_database_export, session, window)),
+            ("database_export_requested", lambda: launch(self._run_database_export, session, window, reuse_open=True)),
             ("current_sheet_export_requested", lambda snapshot: launch(self._run_current_sheet_export, session, window, snapshot)),
             ("driver_households_export_requested", lambda snapshot, dialog: launch(self._run_current_sheet_export, session, window, snapshot, parent=dialog)),
             ("meal_history_cancel_requested", lambda target, expected_revision_id: launch(self._run_meal_history_cancel, session, window, target, expected_revision_id)),
             ("meal_history_details_requested", lambda target, expected_revision_id: launch(self._run_meal_history_details, session, window, target, expected_revision_id)),
-            ("revision_history_requested", lambda: launch(self._run_revision_history, session, window)),
-            ("complaint_history_requested", lambda: launch(self._run_complaint_history, session, window)),
+            ("revision_history_requested", lambda: launch(self._run_revision_history, session, window, reuse_open=True)),
+            ("complaint_history_requested", lambda: launch(self._run_complaint_history, session, window, reuse_open=True)),
             ("driver_replacement_requested", lambda: launch(self._run_driver_replacement, session, window)),
-            ("drivers_requested", lambda: launch(self._run_driver_registry, session, window)),
+            ("drivers_requested", lambda: launch(self._run_driver_registry, session, window, reuse_open=True)),
             ("driver_assignment_requested", lambda person_id, meal: launch(self._run_driver_assignment, session, window, person_id, meal)),
             ("batch_driver_assignment_requested", lambda targets: launch(self._run_batch_driver_assignment, session, window, targets)),
             ("sequence_edit_requested", lambda person_id: launch(self._run_sequence_edit, session, window, person_id)),
@@ -363,7 +363,7 @@ class DesktopStartupController:
             ("bulk_cell_edit_requested", lambda targets, revision_id: launch(self._run_roster_bulk_edit, session, window, targets, revision_id)),
             ("column_input_rule_requested", lambda column_key: launch(self._run_column_input_rule, session, window, column_key)),
             ("monthly_statistics_requested", lambda: launch(self._run_monthly_statistics, session, window)),
-            ("monthly_overview_requested", lambda: launch(self._run_monthly_overview, session, window)),
+            ("monthly_overview_requested", lambda: launch(self._run_monthly_overview, session, window, reuse_open=True)),
             ("monthly_meal_history_requested", lambda: launch(self._run_monthly_meal_history, session, window)),
             ("household_shared_column_requested", lambda column_key: launch(self._run_household_shared_column, session, window, column_key)),
             ("household_shared_exception_requested", lambda person_id, column_key, enabled: launch(self._run_household_shared_exception, session, window, person_id, column_key, enabled)),
@@ -374,7 +374,7 @@ class DesktopStartupController:
         import_signal = getattr(window, "import_review_requested", None)
         if import_signal is not None and hasattr(import_signal, "connect"):
             import_signal.connect(
-                lambda: launch(self._run_followup_import, session, window)
+                lambda: launch(self._run_followup_import, session, window, reuse_open=True)
             )
         person_edit_signal = getattr(window, "person_edit_requested", None)
         if person_edit_signal is not None and hasattr(person_edit_signal, "connect"):
@@ -407,7 +407,7 @@ class DesktopStartupController:
         unit_price_signal = getattr(window, "unit_price_requested", None)
         if unit_price_signal is not None and hasattr(unit_price_signal, "connect"):
             unit_price_signal.connect(
-                lambda: launch(self._run_unit_price_change, session, window)
+                lambda: launch(self._run_unit_price_change, session, window, reuse_open=True)
             )
         service_adjustment_signal = getattr(
             window,
@@ -419,7 +419,7 @@ class DesktopStartupController:
             "connect",
         ):
             service_adjustment_signal.connect(
-                lambda: launch(self._run_service_adjustment_change, session, window)
+                lambda: launch(self._run_service_adjustment_change, session, window, reuse_open=True)
             )
         school_calendar_signal = getattr(
             window,
@@ -431,20 +431,20 @@ class DesktopStartupController:
             "connect",
         ):
             school_calendar_signal.connect(
-                lambda: launch(self._run_school_calendar, session, window)
+                lambda: launch(self._run_school_calendar, session, window, reuse_open=True)
             )
         custom_fields_signal = getattr(window, "custom_fields_requested", None)
         if custom_fields_signal is not None and hasattr(custom_fields_signal, "connect"):
-            custom_fields_signal.connect(lambda: launch(self._run_custom_fields, session, window))
+            custom_fields_signal.connect(lambda: launch(self._run_custom_fields, session, window, reuse_open=True))
         settings_signal = getattr(window, "settings_requested", None)
         if settings_signal is not None and hasattr(settings_signal, "connect"):
             settings_signal.connect(
-                lambda: launch(self._run_settings_hub, session, window)
+                lambda: launch(self._run_settings_hub, session, window, reuse_open=True)
             )
         documents_signal = getattr(window, "documents_requested", None)
         if documents_signal is not None and hasattr(documents_signal, "connect"):
             documents_signal.connect(
-                lambda: launch(self._run_document_hub, session, window)
+                lambda: launch(self._run_document_hub, session, window, reuse_open=True)
             )
         generated_signal = getattr(window, "document_generated", None)
         if generated_signal is not None and hasattr(generated_signal, "connect"):
@@ -1748,5 +1748,6 @@ class DesktopStartupController:
         return self._login_dialog_type(
             database_path,
             backup_directory=self._settings.backup_directory,
+            settings=self._settings,
             parent=parent,
         )

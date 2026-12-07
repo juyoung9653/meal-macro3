@@ -278,6 +278,9 @@ class DocumentGenerationController:
                     raise
             elif action is DocumentAction.DELIVERY_REPORT:
                 prepare_report = prepare_happy_report_data if happy_report else prepare_delivery_report_data
+                history_args = {}
+                if happy_report:
+                    history_args["revisions"] = load_revision_chain(self._session.database, source_snapshot.revision_id)
                 prepared = prepare_report(
                     source_snapshot,
                     period.starts_on,
@@ -286,6 +289,7 @@ class DocumentGenerationController:
                     delivery_forms=selection.document.delivery_forms,
                     remark_options=selection.document.remark_options,
                     mapping_snapshot=current_snapshot,
+                    **history_args,
                 )
                 if not prepared.reports:
                     raise ValueError(
@@ -293,12 +297,14 @@ class DocumentGenerationController:
                         + _lunch_exclusion_notice(prepared.calculation_manifest)
                     )
             else:
+                assert template_setting is not None
                 prepared = prepare_monthly_document_data(
                     source_snapshot,
                     period.starts_on,
                     period.ends_on,
                     selection.document.meals,
                     revisions=load_revision_chain(self._session.database, source_snapshot.revision_id),
+                    template_profile=template_setting.profile,
                 )
                 if not prepared.batch.deliveries:
                     raise ValueError(

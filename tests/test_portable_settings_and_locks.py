@@ -289,7 +289,7 @@ def test_login_reserves_during_wrong_password_and_cancel_releases(app, tmp_path)
     retry._submit()
     assert retry.session is not None
     with pytest.raises(FileLockError):
-        database_lock(path).acquire()
+        database_lock(retry.session.path).acquire()
     retry.session.close()
 
 
@@ -415,7 +415,7 @@ def test_main_keeps_app_lock_and_cleans_all_exits(app, tmp_path, monkeypatch, st
         with pytest.raises(FileLockError):
             application_lock(tmp_path).acquire()
         raise RuntimeError("event failed")
-    fake_app = SimpleNamespace(exec=execute)
+    fake_app = SimpleNamespace(exec=execute, styleHints=app.styleHints)
     monkeypatch.setattr(module, "QApplication", SimpleNamespace(instance=lambda: fake_app))
     if stage == "busy":
         with application_lock(tmp_path):

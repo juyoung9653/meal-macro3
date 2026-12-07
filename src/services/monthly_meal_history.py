@@ -63,8 +63,7 @@ def build_monthly_meal_history(
     if any(isinstance(value, bool) or not isinstance(value, int) for value in (year, month)):
         raise ValueError("조회 연월이 올바르지 않습니다.")
     selected = InclusiveDateRange(date(year, month, 1), date(year, month, monthrange(year, month)[1]))
-    if not revisions or revisions[-1].metadata.revision_id != snapshot.revision_id:
-        raise ValueError("조회 원본과 변경 이력의 변경번호가 다릅니다.")
+    candidates, corrections = _visible_meal_history_sources(snapshot, revisions)
     roster = roster_from_historical_snapshot(snapshot)
     people = {person.person_id: person for person in roster.persons}
     enrollments = defaultdict(list)
@@ -77,9 +76,58 @@ def build_monthly_meal_history(
     # for timestamp ties, as resolve_status_history does.
     for items in events.values():
         items.sort(key=lambda event: event.recorded_at)
+    rows = []
+    for person_id, meal, status, period, metadata, event_id, target in candidates:
+        # An ongoing action belongs to its original start month, even if later
+        # overrides split its effective period into newly starting segments.
+        if not include_all_periods and period.ends_on is None and (
+            period.starts_on is None or not selected.contains(period.starts_on)
+        ):
+            continue
+        person = people.get(person_id)
+        if person is None:
+            continue
+        items = events[person_id, meal]
+        index = next((i for i, item in enumerate(items) if item.event_id == event_id), -1)
+        weekdays = ALL_WEEKDAYS if index < 0 else items[index].weekdays
+        for span, days in _remaining_spans(period, weekdays, items[index + 1:]):
+            for enrollment_period in enrollments[person_id, meal]:
+                applicable = _intersection(span, enrollment_period)
+                visible = applicable if include_all_periods or applicable is None else _intersection(applicable, selected)
+                if visible is None or not period_has_weekday(visible, days):
+                    continue
+                profile = person.profile
+                rows.append(MonthlyMealHistoryEntry(
+                    person_id, profile.name, profile.birth_date, profile.school_name,
+                    meal, status, applicable, metadata.actor.username,
+                    metadata.display_code or format_revision_timestamp(metadata.recorded_at),
+                    *corrections.get(target, meal_change_details(metadata.decisions)),
+                    source_period=period,
+                    target=target, weekdays=days,
+                ))
+    meal_order = {Meal.DINNER: 0, Meal.BREAKFAST: 1, Meal.LUNCH: 2}
+    rows.sort(key=lambda row: (
+        -(row.period.starts_on or date.min).toordinal(), row.name,
+        str(row.person_id), meal_order[row.meal], row.status.value,
+    ))
+    return MonthlyMealHistory(snapshot.revision_id, year, month, tuple(rows))
+
+
+def visible_meal_history_action_ids(snapshot, revisions):
+    """Return visible raw event IDs and explicit row-add meal starts for this revision."""
+    candidates, _ = _visible_meal_history_sources(snapshot, revisions)
+    return (
+        {event_id for *_, event_id, target in candidates if event_id is not None},
+        {(person_id, meal, period.starts_on) for person_id, meal, _, period, _, event_id, _ in candidates
+         if event_id is None and period.starts_on is not None},
+    )
+
+
+def _visible_meal_history_sources(snapshot, revisions):
+    if not revisions or revisions[-1].metadata.revision_id != snapshot.revision_id:
+        raise ValueError("조회 원본과 변경 이력의 변경번호가 다릅니다.")
     revisions = effective_history_revisions(revisions)
     cancelled = cancelled_meal_history_targets(revisions)
-    corrections = meal_history_details(revisions)
     candidates = {}
     for record in revisions:
         metadata = record.metadata
@@ -116,41 +164,7 @@ def build_monthly_meal_history(
                     enrollment.person_id, enrollment.meal, MealStatus.DELIVERY,
                     enrollment.period, metadata, None, target,
                 )
-    rows = []
-    for person_id, meal, status, period, metadata, event_id, target in candidates.values():
-        # An ongoing action belongs to its original start month, even if later
-        # overrides split its effective period into newly starting segments.
-        if not include_all_periods and period.ends_on is None and (
-            period.starts_on is None or not selected.contains(period.starts_on)
-        ):
-            continue
-        person = people.get(person_id)
-        if person is None:
-            continue
-        items = events[person_id, meal]
-        index = next((i for i, item in enumerate(items) if item.event_id == event_id), -1)
-        weekdays = ALL_WEEKDAYS if index < 0 else items[index].weekdays
-        for span, days in _remaining_spans(period, weekdays, items[index + 1:]):
-            for enrollment_period in enrollments[person_id, meal]:
-                applicable = _intersection(span, enrollment_period)
-                visible = applicable if include_all_periods or applicable is None else _intersection(applicable, selected)
-                if visible is None or not period_has_weekday(visible, days):
-                    continue
-                profile = person.profile
-                rows.append(MonthlyMealHistoryEntry(
-                    person_id, profile.name, profile.birth_date, profile.school_name,
-                    meal, status, applicable, metadata.actor.username,
-                    metadata.display_code or format_revision_timestamp(metadata.recorded_at),
-                    *corrections.get(target, meal_change_details(metadata.decisions)),
-                    source_period=period,
-                    target=target, weekdays=days,
-                ))
-    meal_order = {Meal.DINNER: 0, Meal.BREAKFAST: 1, Meal.LUNCH: 2}
-    rows.sort(key=lambda row: (
-        -(row.period.starts_on or date.min).toordinal(), row.name,
-        str(row.person_id), meal_order[row.meal], row.status.value,
-    ))
-    return MonthlyMealHistory(snapshot.revision_id, year, month, tuple(rows))
+    return candidates.values(), meal_history_details(revisions)
 
 
 def _remaining_spans(period, weekdays, newer):

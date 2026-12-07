@@ -257,3 +257,54 @@ def test_happy_list_ignores_pauses_delivery_dates_and_school_calendar(main):
     assert output.active.cell(row,7).value == 1
     assert output.active.cell(row,8).value is None
     output.close()
+
+
+@pytest.mark.parametrize('sheets_by_jurisdiction', [False, True])
+@pytest.mark.parametrize('placeholder_form', [False, True])
+def test_happy_list_uses_source_jurisdictions_and_address_order(tmp_path, monkeypatch,
+                                                         sheets_by_jurisdiction, placeholder_form):
+    from src.core.settings import get_settings
+    from src.domain.document_templates import (DOCUMENT_TEMPLATE_SETTING_KIND, DOCUMENT_TEMPLATE_SETTING_ID,
+        DocumentTemplateSetting, DocumentTemplateProfile, document_template_setting_state)
+    from src.domain.revisions import EntityRef
+
+    snapshot, roster = source(sizes=(2, 1, 1, 1))
+    # The first household spans two jurisdictions. Output mappings hide both
+    # the actual dong and road address, and delivery sequence disagrees with address order.
+    locations = (('가동', '합성로 10', '1호'), ('나동', '합성로 1', '1호'),
+                 (' 가동 ', '합성로 2', '10호'), ('가동', '합성로 2', '2호'), ('가동', '합성로 1', '1호'))
+    people = tuple(replace(person, profile=replace(person.profile, jurisdiction=dong,
+                          road_address=road, detail_address=detail))
+                   for person, (dong, road, detail) in zip(roster.persons, locations))
+    other = people[-1].person_id
+    roster = replace(roster, persons=people, assignments=tuple(replace(item, driver='별도기사')
+        if item.person_id == other else item for item in roster.assignments))
+    states = roster_entity_states(roster)
+    states[EntityRef(DOCUMENT_TEMPLATE_SETTING_KIND, DOCUMENT_TEMPLATE_SETTING_ID)] = document_template_setting_state(
+        DocumentTemplateSetting(1, DocumentTemplateProfile.HAPPY_LUNCHBOX, snapshot.revision_id))
+    data = prepare_delivery_substitute_data(HistoricalSnapshot(snapshot.revision_id, states), DAY, Meal.BREAKFAST,
+                                            fallbacks={'jurisdiction': 'note', 'road_address': 'note'})
+    driver = next(row.driver_key for row in data.rows if row.driver_label == '합성기사')
+    selection = SubstituteOptions(driver, ('row_number', 'name'), sheets_by_jurisdiction=sheets_by_jurisdiction)
+    selected = data.selected_rows(selection)
+    assert all(row.values['jurisdiction'] == row.values['road_address'] == '표준 비고' for row in selected)
+    assert [row.person_id for row in selected] == [people[i].person_id for i in (3, 2, 0, 1)]
+
+    monkeypatch.setattr('src.generators.substitute_generator.apply_excel_metrics', lambda *args, **kwargs: None)
+    template = TEMPLATE if placeholder_form else get_settings().get_substitute_template_path()
+    output = build_substitute_workbook(data, selection, template_path=template)
+    path = tmp_path / 'address-order.xlsx'
+    output.save(path)
+    output.close()
+    saved = openpyxl.load_workbook(path)
+    try:
+        expected = [(number, people[i].profile.name) for number, i in ((1, 3), (2, 2), (3, 0), (1, 1))]
+        expected_sheets = [expected[:3], expected[3:]] if sheets_by_jurisdiction else [expected]
+        assert len(saved.worksheets) == len(expected_sheets)
+        if sheets_by_jurisdiction:
+            assert saved.sheetnames == ['가동', '나동']
+        for sheet, items in zip(saved.worksheets, expected_sheets):
+            assert [(sheet.cell(r, 1).value, sheet.cell(r, 2).value)
+                    for r in range(3, 3 + len(items))] == items
+    finally:
+        saved.close()

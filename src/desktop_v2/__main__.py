@@ -6,7 +6,7 @@ from .user_messages import user_error
 
 import sys
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .application import DesktopStartupController, StartupStatus
@@ -16,6 +16,7 @@ from .portable_settings import DesktopStorageSettings, application_lock
 
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
+    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     QCoreApplication.setOrganizationName("분당구")
     QCoreApplication.setApplicationName("급식 배송 운영 SQLite v2")
     QCoreApplication.setApplicationVersion(APP_VERSION)

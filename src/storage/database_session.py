@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
+import tempfile
+from contextlib import ExitStack, contextmanager
+from itertools import count
 from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
 from src.domain.documents import DocumentRun
 from src.domain.revisions import RevisionRecord
@@ -101,6 +106,7 @@ class DatabaseSession:
         recovery_password: str | None = None,
         *,
         backup_directory: str | Path | None = None,
+        compact: bool = False,
         _lock: ExclusiveFileLock | None = None,
     ) -> DatabaseSession:
         owned = _lock is None
@@ -116,7 +122,7 @@ class DatabaseSession:
                 )
 
             key = secrets.token_bytes(_DATABASE_KEY_BYTES)
-            database = EncryptedDatabase.create(path, key)
+            database = EncryptedDatabase.create(path, key, compact=compact)
             try:
                 credentials, returned_key = DatabaseCredentials.create(
                     path,
@@ -169,6 +175,36 @@ class DatabaseSession:
             if owned:
                 lock.close()
             raise
+
+    @classmethod
+    @contextmanager
+    def startup_session(cls, path: Path, password: str, *, backup_directory: Path | None,
+                        _lock: ExclusiveFileLock | None = None):
+        """Prepare a live session; commit the handoff only after the caller saves paths."""
+        with ExitStack() as locks, ExitStack() as rollback:
+            source_lock = _lock if _lock is not None else locks.enter_context(database_lock(path))
+            active_lock = source_lock
+            target = path
+            credentials = DatabaseCredentials.load(path)
+            key = credentials.unlock_user(password)
+            with EncryptedDatabase.legacy_startup_snapshot(path, key) as snapshot:
+                if snapshot is not None:
+                    target, backup_directory = _startup_copy_paths(path, backup_directory or path.parent)
+                    active_lock = locks.enter_context(database_lock(target))
+                    _publish_compact_copy(snapshot, credentials, key, password, target,
+                                          backup_directory, rollback)
+                    credentials = DatabaseCredentials.load(target)
+                    key = credentials.unlock_user(password)
+
+            session = cls._from_database(EncryptedDatabase.open(target, key), credentials, key,
+                                         backup_directory=backup_directory)
+            rollback.callback(session.close)
+            yield session
+            session.retain_lock(active_lock)
+            if active_lock is not source_lock:
+                source_lock.close()
+            locks.pop_all()
+            rollback.pop_all()
 
     @classmethod
     def recover_and_open(
@@ -281,6 +317,26 @@ class DatabaseSession:
         """Keep a successfully relocated destination reserved until shutdown."""
         self._require_open()
         self._locks.append(lock)
+
+    def create_compact_copy(self, destination: Path, password: str) -> Path:
+        """Publish a separate, verified operating DB, credentials and first backup."""
+        self._require_open()
+        target = destination.resolve()
+        if target == self.path or target.suffix.lower() != ".sqlite3":
+            raise ValueError("원본과 다른 이름의 .sqlite3 파일을 선택해주세요.")
+        sidecar = credential_path_for(target)
+        backup_dir = target.with_name(target.stem + "-백업")
+        if any(p.exists() for p in (target, sidecar, backup_dir)):
+            raise FileExistsError("새 파일이나 백업 폴더가 이미 있습니다. 다른 이름을 선택해주세요.")
+        credentials = DatabaseCredentials.load(self.path)
+        key = credentials.unlock_user(password)
+        if not hmac.compare_digest(key, self._key_bytes()):
+            raise CredentialFormatError("운영 파일과 비밀번호 정보가 일치하지 않습니다.")
+
+        with ExitStack() as rollback:
+            _publish_compact_copy(self.database, credentials, key, password, target, backup_dir, rollback)
+            rollback.pop_all()
+        return backup_dir
 
     @property
     def database(self) -> EncryptedDatabase:
@@ -451,6 +507,40 @@ class DatabaseSession:
     def _require_open(self) -> None:
         if self._closed:
             raise RuntimeError("DB session이 이미 닫혔습니다.")
+
+
+def _startup_copy_paths(source: Path, backup_root: Path) -> tuple[Path, Path]:
+    for number in count(1):
+        suffix = "" if number == 1 else f"-{number}"
+        stem = f"{source.stem[:48]}-압축{suffix}"
+        target = source.with_name(stem + ".sqlite3")
+        backup = backup_root / (stem + "-백업")
+        related = (target, backup, *(Path(str(target) + ext) for ext in
+                                     (".credentials.json", ".lock", "-wal", "-shm", "-journal")))
+        if not any(os.path.lexists(p) for p in related):
+            return target, backup
+
+
+def _publish_compact_copy(database, credentials, key, password, target, backup_dir, rollback):
+    # Stage each set of files on its destination volume for no-replace publication.
+    with tempfile.TemporaryDirectory(prefix=".compact-", dir=target.parent) as folder, \
+            tempfile.TemporaryDirectory(prefix=".compact-", dir=backup_dir.parent) as backups:
+        staged = Path(folder) / target.name
+        database.compact_copy_to(staged, key)
+        replace(credentials, path=credential_path_for(staged), restored_copy_id=uuid4(),
+                relocation_backup_signature=None).write_new()
+        with DatabaseSession.open(staged, password, backup_directory=backups) as verified:
+            verified.backup_now()
+        backup_dir.mkdir()
+        rollback.callback(backup_dir.rmdir)
+        files = [(p, backup_dir / p.name) for p in Path(backups).iterdir()]
+        files.extend(((credential_path_for(staged), credential_path_for(target)), (staged, target)))
+        for old, new in files:
+            if os.name == "nt":
+                os.rename(old, new)  # Windows refuses to replace an existing file.
+            else:
+                os.link(old, new)
+            rollback.callback(new.unlink, missing_ok=True)
 
 
 def _remove_created_database(path: Path) -> None:

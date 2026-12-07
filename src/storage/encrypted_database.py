@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from collections import OrderedDict
+from contextlib import ExitStack, closing, contextmanager
 from itertools import groupby
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -31,7 +33,8 @@ from src.domain.roster import Meal, RosterSnapshot
 from src.domain.school_calendar import SCHOOL_LUNCH_SCHEDULE_KIND
 from src.domain.status import StatusEvent, StatusHistory, resolve_status_history
 
-from .migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS
+from .compact_audit import FORMAT_SQL, compact_snapshot_rows, enable_compact_audit, register_compact_functions
+from .migrations import COMPACT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, MIGRATIONS, Migration
 from .typed_projection import (
     ProjectionContractError,
     apply_typed_projection_changes,
@@ -46,6 +49,7 @@ _KEY_BYTES = 32
 _BUSY_TIMEOUT_MS = 5_000
 _KOREA_TIME_ZONE = timezone(timedelta(hours=9), name="Asia/Seoul")
 _MINIMUM_AUTO_MIGRATION_VERSION = 2
+_COMPACT_MIGRATION = Migration(COMPACT_SCHEMA_VERSION, "packed_audit_images_v1", FORMAT_SQL)
 
 
 class DatabaseNotFoundError(FileNotFoundError):
@@ -91,7 +95,7 @@ class EncryptedDatabase:
         self._branch_registry_cache = None
 
     @classmethod
-    def create(cls, path: str | Path, key: bytes) -> EncryptedDatabase:
+    def create(cls, path: str | Path, key: bytes, *, compact: bool = False) -> EncryptedDatabase:
         database_path = _database_path(path)
         _validate_key(key)
         if database_path.exists():
@@ -105,6 +109,8 @@ class EncryptedDatabase:
         try:
             connection = _connect(database_path, key, create=True)
             _initialize_schema(connection)
+            if compact:
+                _install_compact_format(connection)
             _verify_encrypted_header(database_path)
             _apply_runtime_pragmas(connection)
             database = cls(database_path, connection)
@@ -115,6 +121,27 @@ class EncryptedDatabase:
                 connection.close()
             _remove_incomplete_database(database_path)
             raise
+
+    @classmethod
+    @contextmanager
+    def legacy_startup_snapshot(cls, path: Path, key: bytes):
+        """Yield a privately migrated source for conversion, or None for compact DBs."""
+        if not path.is_file():
+            raise DatabaseNotFoundError(f"DB 파일이 없습니다: {path}")
+        _verify_encrypted_header(path)
+        with ExitStack() as stage:
+            with closing(_connect(path, key, create=False, readonly=True)) as source:
+                legacy = source.pragma("user_version") != COMPACT_SCHEMA_VERSION
+                if legacy:
+                    # open() upgrades older schemas. Take a consistent encrypted SQLite
+                    # snapshot (including committed WAL pages) before ever calling it.
+                    folder = stage.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+                    snapshot = Path(folder) / "source.sqlite3"
+                    with closing(_connect(snapshot, key, create=True)) as copy:
+                        with copy.backup("main", source, "main") as backup:
+                            while not backup.done:
+                                backup.step()
+            yield stage.enter_context(cls.open(snapshot, key)) if legacy else None
 
     @classmethod
     def open(cls, path: str | Path, key: bytes) -> EncryptedDatabase:
@@ -388,6 +415,17 @@ class EncryptedDatabase:
         self, revision_id: UUID, *, sequence: int | None = None,
         kinds: tuple[str, ...] | None = None,
     ) -> HistoricalSnapshot:
+        if self.schema_version == COMPACT_SCHEMA_VERSION:
+            rows = compact_snapshot_rows(self._require_connection(), sequence, kinds)
+        else:
+            rows = self._legacy_snapshot_rows(sequence, kinds)
+        # HistoricalSnapshot freezes nested values once and retains source order.
+        return HistoricalSnapshot(revision_id, {
+            EntityRef(str(row[0]), UUID(str(row[1]))): json.loads(str(row[2]))
+            for row in rows
+        })
+
+    def _legacy_snapshot_rows(self, sequence: int | None, kinds: tuple[str, ...] | None):
         clauses = []
         parameters: list[object] = []
         if sequence is not None:
@@ -395,11 +433,11 @@ class EncryptedDatabase:
             parameters.append(sequence)
         if kinds is not None:
             if not kinds:
-                return HistoricalSnapshot(revision_id, {})
+                return ()
             clauses.append("change.entity_kind IN (" + ",".join("?" for _ in kinds) + ")")
             parameters.extend(kinds)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        rows = self._require_connection().execute(
+        return self._require_connection().execute(
             """SELECT entity_kind, entity_id, after_json FROM (
                 SELECT change.entity_kind, change.entity_id, change.after_json,
                        change.operation,
@@ -422,11 +460,6 @@ class EncryptedDatabase:
               ORDER BY first_sequence, first_ordinal""",
             parameters,
         )
-        # HistoricalSnapshot freezes nested values once and retains source order.
-        return HistoricalSnapshot(revision_id, {
-            EntityRef(str(row[0]), UUID(str(row[1]))): json.loads(str(row[2]))
-            for row in rows
-        })
 
     def latest_revision_id(self) -> UUID | None:
         row = self._require_connection().execute(
@@ -880,6 +913,22 @@ class EncryptedDatabase:
             if owned:
                 connection.execute("ROLLBACK")
 
+    def compact_copy_to(self, path: Path, key: bytes) -> None:
+        """Convert only a verified private copy, never the open operating file."""
+        self.backup_to(path, key)
+        with EncryptedDatabase.open(path, key) as copy:
+            conn = copy._require_connection()
+            if copy.schema_version != COMPACT_SCHEMA_VERSION:
+                _install_compact_format(conn)
+                conn.execute("VACUUM")
+            copy.check_integrity()
+            source = self._require_connection()
+            query = ("SELECT ordinal, entity_kind, entity_id, operation, before_json, after_json "
+                     "FROM audit_change WHERE revision_id=? ORDER BY ordinal")
+            for (revision_id,) in source.execute("SELECT revision_id FROM revision ORDER BY sequence"):
+                if tuple(source.execute(query, (revision_id,))) != tuple(conn.execute(query, (revision_id,))):
+                    raise DatabaseIntegrityError("압축 사본의 변경 이력이 원본과 다릅니다.")
+
     def backup_to(self, path: str | Path, key: bytes) -> Path:
         """Create and verify a consistent encrypted online backup."""
 
@@ -974,6 +1023,7 @@ class EncryptedDatabase:
         )
         try:
             source.pragma("temp_store", 2)
+            register_compact_functions(source)
             # Serialized WAL databases must be opened as an in-memory rollback DB.
             if len(payload) < 100 or payload[:16] != b"SQLite format 3\x00":
                 raise DatabaseFormatError("SQLite snapshot 형식이 올바르지 않습니다.")
@@ -1027,15 +1077,16 @@ class EncryptedDatabase:
         return self._connection
 
 
-def _connect(path: Path, key: bytes, *, create: bool) -> apsw.Connection:
+def _connect(path: Path, key: bytes, *, create: bool, readonly: bool = False) -> apsw.Connection:
     _require_encrypted_runtime()
-    flags = apsw.SQLITE_OPEN_READWRITE
+    flags = apsw.SQLITE_OPEN_READONLY if readonly else apsw.SQLITE_OPEN_READWRITE
     if create:
         flags |= apsw.SQLITE_OPEN_CREATE | apsw.SQLITE_OPEN_EXCLUSIVE
     connection = apsw.Connection(str(path), flags=flags)
     try:
         connection.pragma("cipher", _CIPHER)
         connection.pragma("hexkey", key.hex())
+        register_compact_functions(connection)
         connection.execute("SELECT count(*) FROM sqlite_schema").fetchone()
     except apsw.Error as error:
         connection.close()
@@ -1071,12 +1122,23 @@ def _initialize_schema(connection: apsw.Connection) -> None:
         raise
 
 
+def _install_compact_format(connection: apsw.Connection) -> None:
+    connection.pragma("foreign_keys", True)
+    with connection:
+        enable_compact_audit(connection)
+        connection.execute("INSERT INTO schema_migration VALUES(?, ?, ?, ?)", (
+            _COMPACT_MIGRATION.version, _COMPACT_MIGRATION.name,
+            _COMPACT_MIGRATION.checksum, datetime.now(UTC).isoformat(),
+        ))
+        connection.pragma("user_version", COMPACT_SCHEMA_VERSION)
+
+
 def _upgrade_schema(connection: apsw.Connection) -> None:
     application_id = int(connection.pragma("application_id"))
     if application_id != _APPLICATION_ID:
         raise DatabaseFormatError("이 앱에서 만든 SQLite v2 DB가 아닙니다.")
     user_version = int(connection.pragma("user_version"))
-    if user_version == CURRENT_SCHEMA_VERSION:
+    if user_version in (CURRENT_SCHEMA_VERSION, COMPACT_SCHEMA_VERSION):
         return
     if not (_MINIMUM_AUTO_MIGRATION_VERSION <= user_version < CURRENT_SCHEMA_VERSION):
         raise DatabaseFormatError(
@@ -1130,19 +1192,23 @@ def _validate_schema(connection: apsw.Connection) -> None:
     if application_id != _APPLICATION_ID:
         raise DatabaseFormatError("이 앱에서 만든 SQLite v2 DB가 아닙니다.")
     user_version = int(connection.pragma("user_version"))
-    if user_version != CURRENT_SCHEMA_VERSION:
+    if user_version not in (CURRENT_SCHEMA_VERSION, COMPACT_SCHEMA_VERSION):
         raise DatabaseFormatError(
             "지원하지 않는 DB schema version입니다: "
             f"{user_version} (지원: {CURRENT_SCHEMA_VERSION})"
         )
+    expected_kind = "view" if user_version == COMPACT_SCHEMA_VERSION else "table"
+    if connection.execute("SELECT type FROM sqlite_schema WHERE name='audit_change'").fetchone() != (expected_kind,):
+        raise DatabaseFormatError("운영 파일의 변경 이력 저장 형식이 올바르지 않습니다.")
     rows = tuple(
         connection.execute(
             "SELECT version, name, checksum FROM schema_migration ORDER BY version"
         )
     )
+    migrations = (*MIGRATIONS, _COMPACT_MIGRATION) if user_version == COMPACT_SCHEMA_VERSION else MIGRATIONS
     expected = tuple(
         (migration.version, migration.name, migration.checksum)
-        for migration in MIGRATIONS
+        for migration in migrations
     )
     if rows != expected:
         raise DatabaseFormatError("DB migration 이력이 실행 코드와 일치하지 않습니다.")
@@ -1305,18 +1371,24 @@ def _validate_changes_against_current(
     changes: tuple[AuditChange, ...],
     *, restoring: bool = False,
 ) -> None:
-    for change in changes:
-        row = connection.execute(
-            """
+    if connection.pragma("user_version") == COMPACT_SCHEMA_VERSION:
+        # The (entity, rev) index locates the latest image without unpacking older rows.
+        latest_change = """
+            SELECT c.operation, c.after_json FROM compact_audit_row AS c
+            JOIN compact_audit_entity AS e ON e.entity = c.entity
+            WHERE e.entity_kind = ? AND e.entity_id = ?
+            ORDER BY c.rev DESC LIMIT 1
+        """
+    else:
+        latest_change = """
             SELECT change.operation, change.after_json
             FROM audit_change AS change
             JOIN revision ON revision.revision_id = change.revision_id
             WHERE change.entity_kind = ? AND change.entity_id = ?
-            ORDER BY revision.sequence DESC
-            LIMIT 1
-            """,
-            (change.entity_kind, str(change.entity_id)),
-        ).fetchone()
+            ORDER BY revision.sequence DESC LIMIT 1
+        """
+    for change in changes:
+        row = connection.execute(latest_change, (change.entity_kind, str(change.entity_id))).fetchone()
         current = None
         if row is not None and ChangeOperation(str(row[0])) is not ChangeOperation.DELETE:
             current = json.loads(str(row[1]))
@@ -1396,19 +1468,13 @@ def _validate_ledger(connection: apsw.Connection):
                    revision.parent_revision_id,
                    revision_seal.change_count,
                    revision_seal.has_import_batch,
-                   COUNT(DISTINCT audit_change.ordinal),
-                   COUNT(DISTINCT import_batch.batch_id)
+                   (SELECT COUNT(*) FROM audit_change
+                    WHERE audit_change.revision_id = revision.revision_id),
+                   (SELECT COUNT(*) FROM import_batch
+                    WHERE import_batch.revision_id = revision.revision_id)
             FROM revision
             LEFT JOIN revision_seal
                    ON revision_seal.revision_id = revision.revision_id
-            LEFT JOIN audit_change
-                   ON audit_change.revision_id = revision.revision_id
-            LEFT JOIN import_batch
-                   ON import_batch.revision_id = revision.revision_id
-            GROUP BY revision.sequence, revision.revision_id,
-                     revision.parent_revision_id,
-                     revision_seal.change_count,
-                     revision_seal.has_import_batch
             ORDER BY revision.sequence
             """
         )
@@ -1498,16 +1564,23 @@ def _validate_ledger(connection: apsw.Connection):
     current: dict[EntityRef, object] = {}
     seen: set[EntityRef] = set()
     previous_id = None
-    audit_rows = connection.execute(
+    if connection.pragma("user_version") == COMPACT_SCHEMA_VERSION:
+        # Stream in physical primary-key order so verification can unpack one
+        # revision at a time without sorting the expanded history in a temp file.
+        history_query = """
+            SELECT r.revision_id, e.entity_kind, e.entity_id, c.operation, c.before_json, c.after_json
+            FROM compact_audit_row AS c
+            JOIN revision AS r ON r.sequence = c.rev
+            JOIN compact_audit_entity AS e ON e.entity = c.entity
+            ORDER BY c.rev, c.ordinal
         """
-        SELECT audit_change.revision_id, audit_change.entity_kind, audit_change.entity_id,
-               audit_change.operation, audit_change.before_json,
-               audit_change.after_json
-        FROM audit_change
-        JOIN revision ON revision.revision_id = audit_change.revision_id
-        ORDER BY revision.sequence, audit_change.ordinal
+    else:
+        history_query = """
+            SELECT a.revision_id, a.entity_kind, a.entity_id, a.operation, a.before_json, a.after_json
+            FROM audit_change AS a JOIN revision AS r ON r.revision_id = a.revision_id
+            ORDER BY r.sequence, a.ordinal
         """
-    )
+    audit_rows = connection.execute(history_query)
     for revision_text, group in groupby(audit_rows, key=lambda row: str(row[0])):
         revision_id = UUID(revision_text)
         rows = tuple(group)

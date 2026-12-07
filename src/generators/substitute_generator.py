@@ -19,7 +19,7 @@ from src.excel.publication import WorkbookPublicationResult, publish_workbook
 from src.excel.substitute_excel_metrics import apply_excel_metrics
 from src.excel.substitute_page_layout import SheetGroup, SheetLayout
 
-SUBSTITUTE_RENDER_CONTRACT_VERSION = 13
+SUBSTITUTE_RENDER_CONTRACT_VERSION = 14
 _LABELS = {"name": "이름", "road_address": "신주소", "note": "비고2"}
 _FILLS = {2: "E6B8B7", 3: "B8CCE4", 4: "D8E4BC", 5: "CCC0DA"}
 _THIN = Side(style="thin", color="000000")
@@ -77,7 +77,9 @@ def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions, workb
     groups = []
     start = 0
     for index in range(1, len(rows) + 1):
-        if index < len(rows) and rows[index - 1].household_id == rows[index].household_id:
+        if (index < len(rows) and rows[index - 1].household_id == rows[index].household_id
+                and (not data.is_happy_delivery_list
+                     or rows[index - 1].jurisdiction_group == rows[index].jurisdiction_group)):
             continue
         members = rows[start:index]
         meal_count = (len(members) if data.meal is Meal.BREAKFAST else
@@ -109,7 +111,8 @@ def _build_sheet(data: PreparedSubstituteData, options: SubstituteOptions, workb
             key = options.columns[col - 1] if col <= len(columns) else None
             value = item.values.get(key, "") if key else ""
             if key == "row_number":
-                value = int(item.values[key]) if options.sheets_by_jurisdiction else row_number - 2
+                value = (int(item.values[key]) if data.is_happy_delivery_list or options.sheets_by_jurisdiction
+                         else row_number - 2)
             if key:
                 value = _preprocess(value, address=key == "road_address", note=key == "note" or labels[key] == "비고2")
             _put(ws, row_number, col, value)

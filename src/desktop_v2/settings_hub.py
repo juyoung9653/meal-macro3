@@ -282,9 +282,11 @@ class SettingsHubDialog(QDialog):
         self._tab_scrolls = []
         for title, actions in _SETTINGS_GROUPS:
             scroll = QScrollArea()
+            scroll.setObjectName("settingsPageScroll")
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             container = QWidget()
+            container.setObjectName("settingsPageContent")
             layout = QVBoxLayout(container)
             layout.setContentsMargins(10, 12, 10, 10)
             cards = QGridLayout()

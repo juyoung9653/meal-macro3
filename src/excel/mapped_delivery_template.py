@@ -269,7 +269,7 @@ def _fill_mapped_sheet(workbook, ws, data, options, mapping, rows, start, end):
             def resolve(key):
                 values = {**context, **dict(person.values)} if person else dict(context)
                 values["row_number"] = (cell.row - start) // height + 1 if person else ""
-                if person and options.sheets_by_jurisdiction:
+                if person and (data.is_happy_delivery_list or options.sheets_by_jurisdiction):
                     values["row_number"] = int(person.values["row_number"])
                 values["jurisdiction_join"] = context["jurisdiction_join"]
                 values["delivery_day"] = data.day

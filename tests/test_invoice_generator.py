@@ -412,3 +412,62 @@ def test_invoice_ordinals_restart_per_filtered_sheet(tmp_path, profile, vacation
         assert deliveries[1].delivery_sequence == "009 / 002"
     finally:
         book.close()
+
+
+@pytest.mark.parametrize("profile,vacation", (("급식", False), ("행복도시락", False), ("행복도시락", True)))
+@pytest.mark.parametrize("mapped", (False, True))
+def test_invoice_sorts_displayed_address_and_renumbers_each_sheet(tmp_path, profile, vacation, mapped):
+    template = Path(f"assets/{profile}/{profile}_청구서템플릿.xlsx")
+    # Deliberately scramble input order and original delivery sequence values.
+    rows = (
+        ("빈 주소", "가동", "", "", 1, 0, 0),
+        ("10번지", "가동", "가로 10", "", 0, 1, 0),
+        ("다른 동", "나동", "가로 1", "", 1, 0, 0),
+        ("10호", "가동", "가로 2", "10호", 1, 0, 0),
+        ("제외", "가동", "가로 1", "", 0, 0, 0),
+        ("2호", "가동", "가로 2", "2호", 0, 2, 0),
+    )
+    deliveries = []
+    for position, (name, region, road, detail, breakfast, lunch, dinner) in enumerate(rows, start=5):
+        address = " ".join(part for part in (road, detail) if part)
+        source = {"성명": name, "관할동": region, "도로명주소": road, "상세주소": detail}
+        if mapped:
+            # Custom address when present, otherwise a second mapped column.
+            # The raw roster road deliberately disagrees with the displayed value.
+            source.update({"도로명주소": f"원래 주소 {100 - position}",
+                           "custom:mapped": address if position % 2 else " ",
+                           "custom:fallback": address})
+        deliveries.append(MonthlyDelivery(RosterEntry(position, source), "", "기사", str(100-position),
+            breakfast, lunch, dinner, (), billing_amount=(breakfast + lunch + dinner)*10_000))
+    batch = MonthlyDeliveryBatch(2026, 8, MealPrices(10_000, 10_000, 10_000), vacation, tuple(deliveries))
+    mapping = invoice_default_mapping(template, profile, vacation)
+    address_col = "도로명주소" if profile == "급식" else "주소"
+    fallbacks = {}
+    if mapped:
+        mapping[address_col] = "custom:mapped"
+        fallbacks[address_col] = "custom:fallback"
+    output = tmp_path / "ordered.xlsx"
+    count, _ = make_invoice_publication(batch, mapping, str(output), str(template), meal_type=profile, column_fallbacks=fallbacks)
+    assert count == 5
+    ordered = ("2호", "10호", "10번지", "빈 주소", "다른 동")
+    expected = {"청구서": ordered} if profile == "급식" else {"총괄": ordered, "학기중": ordered}
+    if vacation:
+        expected.update({"학기중": ("10호", "빈 주소", "다른 동"), "방중": ("2호", "10번지")})
+    book = openpyxl.load_workbook(output)
+    try:
+        for sheet, names in expected.items():
+            original = sheet if profile == "급식" else ("방학_" if vacation else "학기_") + sheet
+            columns = read_template_columns(str(template), sheet_name=original)
+            name_col, serial_col = columns.index("성명") + 1, columns.index("연번") + 1
+            addr_col = columns.index(address_col) + 1
+            price_col = next(i for i, col in enumerate(columns, 1) if "청구금액" in col)
+            ws = book[sheet]
+            assert tuple(ws.cell(row, name_col).value for row in range(4, 4+len(names))) == names
+            assert tuple(ws.cell(row, serial_col).value for row in range(4, 4+len(names))) == tuple(range(1, len(names)+1))
+            for row, name in enumerate(names, 4):
+                original_row = next(item for item in rows if item[0] == name)
+                assert ws.cell(row, addr_col).value == (" ".join(part for part in original_row[2:4] if part) or None)
+                assert ws.cell(row, price_col).value == 10_000 * sum(original_row[4:])
+    finally:
+        book.close()
+    assert tuple(person.roster.extra["성명"] for person in batch.deliveries) == tuple(row[0] for row in rows)
