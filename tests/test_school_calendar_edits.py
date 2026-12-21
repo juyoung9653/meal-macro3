@@ -10,6 +10,7 @@ from src.domain.revisions import (
     HistoricalSnapshot,
     RevisionActor,
     RevisionSource,
+    plain_json,
 )
 from src.domain.roster import InclusiveDateRange
 from src.domain.entitlements import (
@@ -29,6 +30,7 @@ from src.domain.school_calendar_edits import (
     replace_school_lunch_rule_segment,
     school_lunch_rule_segments,
 )
+from src.domain.school_vacation_scope import SchoolVacationScopeOverride
 
 
 BASE_REVISION_ID = UUID("92000000-0000-0000-0000-000000000001")
@@ -149,6 +151,7 @@ def test_edit_revision_records_exact_ui_diff_without_import_batch():
     assert prepared.record.import_batch is None
     assert prepared.record.metadata.source is RevisionSource.UI
     assert prepared.record.metadata.effective_on == date(2026, 8, 17)
+    assert "vacation_scopes" not in prepared.record.metadata.decisions["school_calendar_edit"]
     decision = prepared.record.metadata.decisions["school_calendar_edit"]["schools"][0]
     assert decision["changed_periods"][0] == {
         "starts_on": "2026-08-17",
@@ -170,6 +173,55 @@ def test_edit_revision_records_exact_ui_diff_without_import_batch():
         )
     )
     assert restored.schedule_for("분당초") == updated
+
+
+def test_vacation_scope_is_recorded_only_for_edited_schools_without_changing_coverage():
+    schedule = _schedule()
+    extension = InclusiveDateRange(date(2026, 8, 17), date(2026, 8, 18))
+    updated = apply_school_lunch_rule_period(
+        schedule, extension, LunchDayRule(SchoolLunchMark.VENDOR_REQUIRED)
+    )
+    prepared = build_school_calendar_edit_revision(
+        _snapshot(schedule),
+        (updated,),
+        actor=RevisionActor("tester", "S-1-5-21-test"),
+        recorded_at=datetime(2026, 8, 31, 2, 0, tzinfo=UTC),
+        vacation_scope_overrides=(
+            SchoolVacationScopeOverride(BASE_REVISION_ID, "분당초", (extension,)),
+            SchoolVacationScopeOverride(BASE_REVISION_ID, "다른초", (extension,)),
+        ),
+    )
+
+    decision = prepared.record.metadata.decisions["school_calendar_edit"]
+    assert decision["vacation_scopes"] == ({
+        "calendar_revision_id": str(BASE_REVISION_ID),
+        "school_name": "분당초",
+        "periods": ({"starts_on": "2026-08-17", "ends_on": "2026-08-18"},),
+    },)
+    assert prepared.record.import_batch is None
+    assert prepared.calendar.schedule_for("분당초").covered_periods == schedule.covered_periods
+    assert len(prepared.record.changes) == 1
+    assert plain_json(prepared.record.changes[0].before) == school_lunch_school_schedule_state(schedule)
+
+
+def test_vacation_scope_cannot_cross_reviewed_calendar_bounds():
+    schedule = _schedule()
+    updated = apply_school_lunch_rule_period(
+        schedule,
+        InclusiveDateRange(date(2026, 8, 17), date(2026, 8, 18)),
+        LunchDayRule(SchoolLunchMark.VENDOR_REQUIRED),
+    )
+    outside = InclusiveDateRange(date(2026, 8, 14), date(2026, 8, 18))
+    with pytest.raises(ValueError, match="저장된 검토 범위"):
+        build_school_calendar_edit_revision(
+            _snapshot(schedule),
+            (updated,),
+            actor=RevisionActor("tester", "S-1-5-21-test"),
+            recorded_at=datetime(2026, 8, 31, 2, 0, tzinfo=UTC),
+            vacation_scope_overrides=(
+                SchoolVacationScopeOverride(BASE_REVISION_ID, "분당초", (outside,)),
+            ),
+        )
 
 
 def test_edit_revision_rejects_a_noop():

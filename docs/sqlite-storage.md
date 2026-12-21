@@ -292,10 +292,12 @@ profile은 `급식` 또는 `행복도시락`이며 설정 변경은 revision과 
 학교별 값을 수정하고 모든 자연어 비고를 결정한 뒤 revision 하나와 자동 백업 하나로 확정한다.
 
 저장 일정 직접 수정은 원본 import batch를 고치거나 새 import batch를 만들지 않는다.
-최신 snapshot의 `school-lunch.schedule`을 읽어 동일 rule의 연속 평일을 화면 구간으로만
-접어 보여주고, 확정 시 달라진 학교 entity마다 전체 canonical state의 before/after를 가진
-`UPDATE`를 기록한다. 작업 전체는 `source=ui` revision 하나이며, 결정 manifest에는 학교별
-변경 평일 수·최초/마지막 변경일과 같은 O/X 전후가 이어진 변경 기간을 남긴다. 적용일은
+화면에는 `school-lunch.schedule`의 평일별 중식 일정을 방학별로 묶어 보여준다. 저장하면
+달라진 학교마다 전체 일정의 변경 전후 값을 담은 `UPDATE`를 기록한다. 작업 전체는
+`source=ui` revision 하나이며, 학교별 변경 평일 수·최초/마지막 변경일과 같은 O/X 전후가
+이어진 변경 기간을 남긴다. 방학에 연결한 날짜 범위는 `school_calendar_edit.vacation_scopes`에
+원본 방학의 변경번호 식별자, 학교명, 시작일·종료일 목록으로 저장한다. 이 범위는 해당 방학과
+날짜를 연결하는 데 사용하며 실제 중식 제공 여부는 평일별 일정으로 판단한다. 적용일은
 가장 이른 실제 변경 평일이다. commit 뒤 평소 자동 백업을 실행하므로 원본 Excel이 없어도
 DB 또는 검증된 `.mealbackup`에서 수정된 일정과 이전 revision을 모두 재생할 수 있다.
 

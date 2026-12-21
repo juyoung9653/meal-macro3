@@ -24,9 +24,11 @@ from .school_calendar import (
     SchoolLunchDay,
     SchoolLunchSchoolSchedule,
     normalize_grade,
+    normalize_school_name,
     school_lunch_calendar_from_snapshot,
     school_lunch_school_schedule_state,
 )
+from .school_vacation_scope import SchoolVacationScopeOverride
 
 
 SCHOOL_LUNCH_CALENDAR_EDIT_POLICY_VERSION = 1
@@ -201,6 +203,7 @@ def build_school_calendar_edit_revision(
     recorded_at: datetime,
     revision_id: UUID | None = None,
     reason: str = "저장된 학교 중식 일정 수정",
+    vacation_scope_overrides: tuple[SchoolVacationScopeOverride, ...] = (),
 ) -> PreparedSchoolCalendarEditRevision:
     """Commit all changed schools from one editor session as one UI revision."""
 
@@ -277,6 +280,20 @@ def build_school_calendar_edit_revision(
     if not audit_changes or earliest is None:
         raise ValueError("저장된 학교 일정에서 달라지는 내용이 없습니다.")
 
+    edit_decision = {"schools": decisions}
+    if vacation_scope_overrides:
+        changed_keys = {normalize_school_name(name) for name in changed_school_names}
+        scopes = []
+        for override in vacation_scope_overrides:
+            key = normalize_school_name(override.school_name)
+            if key not in changed_keys or not override.periods:
+                continue
+            for period in override.periods:
+                _validated_edit_period(updated_by_key[key], period)
+            scopes.append(override.manifest())
+        if scopes:
+            edit_decision["vacation_scopes"] = scopes
+
     metadata = RevisionMetadata(
         revision_id=revision_id,
         parent_revision_id=current_snapshot.revision_id,
@@ -285,7 +302,7 @@ def build_school_calendar_edit_revision(
         actor=actor,
         reason=reason,
         source=RevisionSource.UI,
-        decisions={"school_calendar_edit": {"schools": decisions}},
+        decisions={"school_calendar_edit": edit_decision},
         rule_versions={
             "school_calendar_policy_version": SCHOOL_LUNCH_CALENDAR_POLICY_VERSION,
             "school_calendar_edit_policy_version": (

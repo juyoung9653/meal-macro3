@@ -60,6 +60,7 @@ from src.domain.school_calendar_edits import (
     build_school_calendar_edit_revision,
     school_lunch_rule_segments,
 )
+from src.domain.school_vacation_scope import SchoolVacationScopeOverride, school_vacation_scope
 from src.storage.database_session import (
     AutomaticBackupResult,
     DatabaseSession,
@@ -99,6 +100,9 @@ class SchoolCalendarEditDialog(QDialog):
         self._import_requested = False
         self.delete_import_requested = None
         self._import_history = ()
+        self._vacation_overrides: list[SchoolVacationScopeOverride] = []
+        self._visible_scopes = ()
+        self._editing_entry = None
         register_application_fonts()
         self.setObjectName("schoolCalendarEditDialog")
         self.setWindowTitle("저장된 학교 일정 관리")
@@ -117,6 +121,9 @@ class SchoolCalendarEditDialog(QDialog):
         if self.result() != QDialog.DialogCode.Accepted:
             raise RuntimeError("확정된 학교 일정 수정 내용이 없습니다.")
         return tuple(self._edited[key] for key in self._school_order)
+
+    def vacation_scope_overrides(self) -> tuple[SchoolVacationScopeOverride, ...]:
+        return tuple(self._vacation_overrides)
 
     def changed_school_count(self) -> int:
         return sum(
@@ -202,7 +209,7 @@ class SchoolCalendarEditDialog(QDialog):
         title = QLabel("방학별 중식 일정")
         title.setObjectName("workspaceTitle")
         subtitle = QLabel(
-            "불러온 방학을 골라 학교별 센터 중식 기간을 확인하세요. 다음 방학도 이어서 추가할 수 있습니다."
+            "학교 일정을 늘려도 개인별 중식 가입 기간은 늘어나지 않습니다. 명단에서 개인별 날짜를 확인하세요."
         )
         subtitle.setObjectName("workspaceSubtitle")
         subtitle.setWordWrap(True)
@@ -324,7 +331,7 @@ class SchoolCalendarEditDialog(QDialog):
         editor_layout.addWidget(self._apply, 2, 5)
         help_text = QLabel(
             "학년 예외는 선택한 날짜 하루에만 적용됩니다. 체크한 학년만 중식을 받고, 모두 해제하면 그날은 중식에서 제외됩니다. "
-            "기간 수정은 다른 날짜의 학년 예외를 바꾸지 않습니다."
+            "기간에서 빠지는 학년 예외는 확인 후 지우고, 기간 안의 예외는 유지합니다."
         )
         help_text.setObjectName("schoolCalendarRuleHelp")
         help_text.setWordWrap(True)
@@ -392,36 +399,39 @@ class SchoolCalendarEditDialog(QDialog):
             self._schools.setCurrentRow(selected)
         self._school_changed(selected)
 
-    def _school_periods(self, school_name):
-        entry = self._selected_import()
-        if entry is None:
-            return ()
-        merged = []
-        for row in sorted(entry.school_rows(school_name), key=lambda item: (item.starts_on, item.ends_on)):
-            if merged and row.starts_on.toordinal() <= merged[-1].ends_on.toordinal() + 1:
-                merged[-1] = InclusiveDateRange(merged[-1].starts_on, max(merged[-1].ends_on, row.ends_on))
-            else:
-                merged.append(InclusiveDateRange(row.starts_on, row.ends_on))
-        return tuple(merged)
+    def _school_scopes(self, schedule, *, saved=False):
+        selected = self._selected_import()
+        entries = (selected,) if selected else self._import_history
+        overrides = () if saved else self.vacation_scope_overrides()
+        return tuple(
+            (entry, school_vacation_scope(schedule, entry, self._import_history, overrides=overrides))
+            for entry in entries if entry.school_rows(schedule.school_name)
+        )
 
-    def _filtered_segments(self, schedule):
+    def _filtered_segments(self, schedule, scopes):
         # Show only actual center-lunch days, grouped by imported vacation.
         # Monthly SCHOOL_PROVIDES defaults are calculation data, never rows.
-        periods = list(self._school_periods(schedule.school_name))
-        if self._selected_import() is None:
-            periods = [InclusiveDateRange(row.starts_on, row.ends_on)
-                       for entry in self._import_history for row in entry.school_rows(schedule.school_name)]
-        active = [item for item in schedule.days if item.rule.mark is SchoolLunchMark.VENDOR_REQUIRED
-                  or item.rule.grades_without_school_meal]
-        # Include manually added periods, and support legacy schedules without import history.
-        outside = [item.service_on for item in active if not any(p.contains(item.service_on) for p in periods)]
-        if self._selected_import() is None:
-            for day in outside:
-                if periods and periods[-1].ends_on < day and all(
-                    candidate.weekday() >= 5 for candidate in _days_between(periods[-1].ends_on, day)):
-                    periods[-1] = InclusiveDateRange(periods[-1].starts_on, day)
+        periods = []
+        for _, scope in scopes:
+            # A Friday and the following Monday still belong to the same vacation.
+            grouped = []
+            for period in scope.effective_periods:
+                if grouped and all(day.weekday() >= 5 for day in _days_between(grouped[-1].ends_on, period.starts_on)):
+                    grouped[-1] = InclusiveDateRange(grouped[-1].starts_on, period.ends_on)
                 else:
-                    periods.append(InclusiveDateRange(day, day))
+                    grouped.append(period)
+            periods.extend(grouped)
+        active = [item for item in schedule.days if _has_center_lunch(item.rule)]
+        # Include manually added periods, and support legacy schedules without import history.
+        if self._selected_import() is None:
+            outside = [item.service_on for item in active if not any(p.contains(item.service_on) for p in periods)]
+            extra = []
+            for day in outside:
+                if extra and all(candidate.weekday() >= 5 for candidate in _days_between(extra[-1].ends_on, day)):
+                    extra[-1] = InclusiveDateRange(extra[-1].starts_on, day)
+                else:
+                    extra.append(InclusiveDateRange(day, day))
+            periods.extend(extra)
         merged = []
         for period in sorted(set(periods), key=lambda p: (p.starts_on, p.ends_on)):
             if merged and period.starts_on <= merged[-1].ends_on:
@@ -438,16 +448,31 @@ class SchoolCalendarEditDialog(QDialog):
             result.append(SchoolLunchRuleSegment(days[0].service_on, days[-1].service_on, LunchDayRule(mark, grades), len(days)))
         return tuple(result)
 
-    def _selected_coverage(self, schedule, coverage, service_on):
-        periods = self._school_periods(schedule.school_name)
-        period = next((item for item in periods if item.contains(service_on)), None)
-        if period is None:
-            return coverage
-        return InclusiveDateRange(max(coverage.starts_on, period.starts_on),
-                                  min(coverage.ends_on, period.ends_on))
+    def _editing_range(self, schedule, segment=None):
+        # In the all-periods view, only assign a change to an unambiguous vacation.
+        if segment is None and self._selected_import() and self._visible_scopes:
+            segment = self._visible_scopes[0][1].original_periods[0]
+        if segment is None:
+            self._editing_entry = None
+            return schedule.covered_periods[0], schedule.covered_periods[0]
+        current = InclusiveDateRange(segment.starts_on, segment.ends_on)
+        matches = [(entry, scope) for entry, scope in self._visible_scopes
+                   if any(p.overlaps(current) for p in scope.effective_periods)]
+        self._editing_entry = None
+        if len(matches) == 1:
+            entry, scope = matches[0]
+            for period in scope.editable_periods:
+                if period.contains(current.starts_on) and period.contains(current.ends_on):
+                    self._editing_entry = entry
+                    return period, current
+        return _coverage_for(schedule, current.starts_on, current.ends_on), current
 
     def _school_summary(self, schedule):
-        return "센터 중식이 있는 방학 기간만 표시합니다. 학년 예외는 아래에서 날짜를 골라 하루씩 지정하세요."
+        if self._selected_import() and self._visible_scopes:
+            scope = self._visible_scopes[0][1]
+            return (f"원본 방학 {_period_caption(scope.original_periods)} · "
+                    f"수정 가능 {_period_caption(scope.editable_periods)}")
+        return f"전체 저장 기간 {_period_caption(schedule.covered_periods)}"
 
     def _show_import_rows(self):
         entry = self._selected_import()
@@ -503,9 +528,13 @@ class SchoolCalendarEditDialog(QDialog):
             return
         self._school_title.setText(schedule.school_name)
         self._grades.set_school(schedule.school_name)
-        self._visible_segments = self._filtered_segments(schedule)
+        self._visible_scopes = self._school_scopes(schedule)
+        self._visible_segments = self._filtered_segments(schedule, self._visible_scopes)
         self._coverage_text.setText(self._school_summary(schedule))
         original = self._original[schedule.normalized_school_name]
+        original_segments = (self._visible_segments if original is schedule else
+                             self._filtered_segments(original, self._school_scopes(original, saved=True)))
+        original_bounds = {(item.starts_on, item.ends_on) for item in original_segments}
         original_rules = {item.service_on: item.rule for item in original.days}
         current_rules = {item.service_on: item.rule for item in schedule.days}
         self._ledger.blockSignals(True)
@@ -520,7 +549,8 @@ class SchoolCalendarEditDialog(QDialog):
                 grades,
                 f"{segment.weekday_count}일",
             )
-            changed = any(
+            # A shortened row may contain only unchanged days. Compare its original bounds too.
+            changed = (segment.starts_on, segment.ends_on) not in original_bounds or any(
                 original_rules[service_on] != current_rules[service_on]
                 for service_on in _weekdays(segment.starts_on, segment.ends_on)
             )
@@ -546,8 +576,8 @@ class SchoolCalendarEditDialog(QDialog):
         else:
             self._edit_mode.setText("이 범위에 센터 중식 기간이 없습니다")
             self._apply.setEnabled(False)
-            periods = self._school_periods(schedule.school_name)
-            self._configure_grade_dates(periods[0] if periods else schedule.covered_periods[0])
+            coverage, period = self._editing_range(schedule)
+            self._configure_grade_dates(coverage, period.starts_on)
         self._reset_school.setEnabled(schedule != original)
 
     def _segment_selected(
@@ -563,13 +593,12 @@ class SchoolCalendarEditDialog(QDialog):
         if schedule is None:
             return
         segment = self._visible_segments[current_row]
-        coverage = _coverage_for(schedule, segment.starts_on, segment.ends_on)
-        coverage = self._selected_coverage(schedule, coverage, segment.starts_on)
+        coverage, _ = self._editing_range(schedule, segment)
         self._selected_segment = segment
         self._edit_coverage = coverage
         self._configure_dates(coverage, segment.starts_on, segment.ends_on)
-        self._configure_grade_dates(coverage)
-        self._edit_mode.setText("선택한 방학의 센터 중식 기간을 수정합니다")
+        self._configure_grade_dates(coverage, segment.starts_on)
+        self._edit_mode.setText("센터 중식 기간 수정 · 표에는 중식이 있는 첫 평일과 마지막 평일이 표시됩니다.")
         self._apply.setText("수정 내용을 표에 반영")
         self._apply.setEnabled(True)
         self._hide_error()
@@ -580,21 +609,14 @@ class SchoolCalendarEditDialog(QDialog):
         if schedule is None:
             self._show_error("먼저 학교를 선택해주세요.")
             return
-        if row < 0 or row >= len(self._visible_segments):
-            periods = self._school_periods(schedule.school_name)
-            coverage = periods[0] if periods else schedule.covered_periods[0]
-            first, last = coverage.starts_on, coverage.ends_on
-        else:
-            segment = self._visible_segments[row]
-            coverage = _coverage_for(schedule, segment.starts_on, segment.ends_on)
-            coverage = self._selected_coverage(schedule, coverage, segment.starts_on)
-            first, last = segment.starts_on, segment.ends_on
+        segment = self._visible_segments[row] if 0 <= row < len(self._visible_segments) else None
+        coverage, period = self._editing_range(schedule, segment)
         self._selected_segment = None
         self._edit_coverage = coverage
-        self._configure_dates(coverage, first, last)
-        self._configure_grade_dates(coverage)
+        self._configure_dates(coverage, period.starts_on, period.ends_on)
+        self._configure_grade_dates(coverage, period.starts_on)
         self._ledger.clearSelection()
-        self._edit_mode.setText("새 기간 지정 · 입력한 날짜에 센터 중식 기간을 추가합니다")
+        self._edit_mode.setText("새 기간 지정 · 입력한 기간의 평일에 센터 중식을 추가합니다.")
         self._apply.setText("새 기간을 표에 반영")
         self._apply.setEnabled(True)
         self._hide_error()
@@ -622,9 +644,12 @@ class SchoolCalendarEditDialog(QDialog):
         self._starts_on.setDate(QDate(starts_on.year, starts_on.month, starts_on.day))
         self._ends_on.setDate(QDate(ends_on.year, ends_on.month, ends_on.day))
 
-    def _configure_grade_dates(self, coverage):
+    def _configure_grade_dates(self, coverage, default_day):
+        reset_day = not coverage.contains(_python_date(self._grade_day))
         self._grade_day.setMinimumDate(QDate(coverage.starts_on.year, coverage.starts_on.month, coverage.starts_on.day))
         self._grade_day.setMaximumDate(QDate(coverage.ends_on.year, coverage.ends_on.month, coverage.ends_on.day))
+        if reset_day:
+            self._grade_day.setDate(QDate(default_day.year, default_day.month, default_day.day))
         self._load_grade_day()
 
     def _load_grade_day(self, *_args):
@@ -649,10 +674,7 @@ class SchoolCalendarEditDialog(QDialog):
         except (TypeError, ValueError) as error:
             self._show_error(user_error(error))
             return
-        self._edited[schedule.normalized_school_name] = updated
-        self._hide_error()
-        self._populate_schools()
-        self._fill_schedule()
+        self._apply_schedule(schedule, updated, InclusiveDateRange(day, day))
 
     def _apply_edit(self) -> None:
         schedule = self._current_schedule()
@@ -665,13 +687,20 @@ class SchoolCalendarEditDialog(QDialog):
                 _python_date(self._ends_on),
             )
             if period.starts_on < self._edit_coverage.starts_on or period.ends_on > self._edit_coverage.ends_on:
-                raise ValueError("선택한 방학 범위 안에서 날짜를 입력해주세요.")
+                raise ValueError("수정 가능한 기간을 벗어났습니다. 학교 이름 아래 표시된 기간 안에서 날짜를 선택해주세요.")
+            if not any(_weekdays(period.starts_on, period.ends_on)):
+                raise ValueError("주말에는 센터 중식이 없습니다. 평일을 하루 이상 포함해 기간을 선택해주세요.")
             days = []
+            removed_exceptions = []
             for item in schedule.days:
                 rule = item.rule
                 selected = self._selected_segment
                 was_inside = selected is not None and selected.starts_on <= item.service_on <= selected.ends_on
-                if was_inside and not period.contains(item.service_on) and not rule.grades_without_school_meal:
+                if was_inside and not period.contains(item.service_on):
+                    if rule.grades_without_school_meal:
+                        removed_exceptions.append(
+                            f"{item.service_on:%Y.%m.%d} · {', '.join(sorted(rule.grades_without_school_meal))}"
+                        )
                     rule = LunchDayRule(SchoolLunchMark.SCHOOL_PROVIDES)
                 elif period.contains(item.service_on) and not was_inside:
                     # Keep independently configured single-day grade exceptions.
@@ -682,17 +711,61 @@ class SchoolCalendarEditDialog(QDialog):
         except (TypeError, ValueError) as error:
             self._show_error(user_error(error))
             return
+        if removed_exceptions and not self._confirm_grade_removal(schedule.school_name, period, removed_exceptions):
+            return
+        self._apply_schedule(schedule, updated, period)
+
+    def _apply_schedule(self, schedule, updated, period):
         key = schedule.normalized_school_name
+        if updated == self._original[key]:
+            self._discard_overrides(key)
+        elif self._editing_entry is not None and updated != schedule:
+            periods = (period,)
+            if self._selected_segment is not None:
+                # Keep the previous dates for lunch-roster refresh after shortening.
+                previous = InclusiveDateRange(self._selected_segment.starts_on, self._selected_segment.ends_on)
+                periods = (previous, period)
+            self._vacation_overrides.append(SchoolVacationScopeOverride(
+                self._editing_entry.revision_id, schedule.school_name, periods
+            ))
         self._edited[key] = updated
         self._hide_error()
         self._populate_schools()
-        self._fill_schedule(next((index for index, item in enumerate(self._filtered_segments(updated))
-                                  if item.starts_on <= period.starts_on <= item.ends_on), 0))
+        for row, segment in enumerate(self._visible_segments):
+            if period.overlaps(InclusiveDateRange(segment.starts_on, segment.ends_on)):
+                self._ledger.selectRow(row)
+                break
+
+    def _discard_overrides(self, key):
+        self._vacation_overrides = [item for item in self._vacation_overrides
+                                    if normalize_school_name(item.school_name) != key]
+
+    def _confirm_grade_removal(self, school: str, period: InclusiveDateRange, exceptions: list[str]) -> bool:
+        box = self._message_box(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("기간에서 빠지는 학년 예외를 지울까요?")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(
+            f"{school} 중식 기간을 {period.starts_on:%Y.%m.%d}~{period.ends_on:%Y.%m.%d}로 바꿉니다.\n"
+            "아래 날짜의 학년 예외를 지우면 해당 날짜에는 모든 학년이 센터 중식에서 제외됩니다.\n\n"
+            + "\n".join(exceptions)
+            + "\n\n기간과 학년 예외 변경을 표에 반영할까요?"
+        )
+        yes = box.addButton(QMessageBox.StandardButton.Yes)
+        no = box.addButton(QMessageBox.StandardButton.No)
+        yes.setText("예")
+        no.setText("아니요")
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        result = box.exec()
+        box.deleteLater()
+        return result == QMessageBox.StandardButton.Yes
 
     def _restore_school(self) -> None:
         key = self._current_key()
         if key is None:
             return
+        self._discard_overrides(key)
         self._edited[key] = self._original[key]
         self._hide_error()
         self._populate_schools()
@@ -877,6 +950,7 @@ class SchoolCalendarEditController:
             else:
                 prepared = build_school_calendar_edit_revision(
                     snapshot, dialog.edited_schedules(), actor=self._actor_provider(),
+                    vacation_scope_overrides=getattr(dialog, "vacation_scope_overrides", tuple)(),
                     recorded_at=self._recorded_at_provider(), revision_id=self._revision_id_factory())
             backup_result = save_revision(self._session, prepared.record, parent=parent)
             saved = True
@@ -918,6 +992,10 @@ def _field_label(text: str) -> QLabel:
     return label
 
 
+def _has_center_lunch(rule: LunchDayRule) -> bool:
+    return rule.mark is SchoolLunchMark.VENDOR_REQUIRED or bool(rule.grades_without_school_meal)
+
+
 def _date_edit(value: date) -> WheelSafeDateEdit:
     editor = WheelSafeDateEdit(QDate(value.year, value.month, value.day))
     editor.setCalendarPopup(True)
@@ -944,10 +1022,10 @@ def _grades(value: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(normalize_grade(part) for part in parts))
 
 
-def _coverage_caption(schedule: SchoolLunchSchoolSchedule) -> str:
+def _period_caption(periods: tuple[InclusiveDateRange, ...]) -> str:
     return " · ".join(
-        f"{period.starts_on:%Y.%m.%d}–{period.ends_on:%Y.%m.%d}"
-        for period in schedule.covered_periods
+        f"{period.starts_on:%Y.%m.%d}~{period.ends_on:%Y.%m.%d}"
+        for period in periods
     )
 
 

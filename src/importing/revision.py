@@ -79,6 +79,7 @@ def build_import_revision(
     lunch_status_events: tuple[StatusEvent, ...] = (),
     lunch_value_choices: Mapping | None = None,
     lunch_calendar_entry: SchoolCalendarImportEntry | None = None,
+    lunch_calendar_entries: tuple[SchoolCalendarImportEntry, ...] = (),
     lunch_duplicate_policy: LunchDuplicatePolicy = LunchDuplicatePolicy.UPDATE,
     value_choices: Mapping | None = None,
     household_grouping_columns: tuple[str, ...] = ("mobile",),
@@ -149,6 +150,7 @@ def build_import_revision(
             recorded_at, tuple(lunch_status_events), lunch_value_choices,
             household_grouping_snapshot=household_grouping_snapshot,
             calendar_entry=lunch_calendar_entry,
+            calendar_entries=lunch_calendar_entries,
             duplicate_policy=lunch_duplicate_policy,
         )
     elif current_roster is not None:
@@ -184,6 +186,7 @@ def build_import_revision(
         preview.header_fingerprint,
     )
     profile_change = _profile_change(existing_profile, stored_profile)
+    effective_on = min((plan.effective_on, *(event.period.starts_on for event in lunch_events)))
     from src.domain.mobile_household_merge import merge_mobile_households
     grouping_snapshot = household_grouping_snapshot
     if grouping_snapshot is not None:
@@ -197,7 +200,7 @@ def build_import_revision(
             else:
                 entities[ref] = change.after
         grouping_snapshot = HistoricalSnapshot(result.snapshot.revision_id, entities)
-    merged, _ = merge_mobile_households(result.snapshot, plan.effective_on,
+    merged, _ = merge_mobile_households(result.snapshot, effective_on,
         columns=household_grouping_columns, snapshot=grouping_snapshot)
     result = replace(result, snapshot=merged)
     changes = roster_audit_changes(current_roster, result.snapshot)
@@ -222,7 +225,7 @@ def build_import_revision(
         "vacation_lunch": {
             **dict(result.decision_manifest.get("vacation_scope", {})),
             "present": [str(person_id) for person_id in sorted(
-                (event.person_id for event in lunch_events if event.status is MealStatus.DELIVERY), key=str
+                {event.person_id for event in lunch_events if event.status is MealStatus.DELIVERY}, key=str
             )],
             "stopped": [str(person_id) for person_id in sorted(
                 (event.person_id for event in lunch_events if event.status is MealStatus.STOPPED), key=str
@@ -282,7 +285,7 @@ def build_import_revision(
         revision_id=revision_id,
         parent_revision_id=parent_revision_id,
         recorded_at=recorded_at,
-        effective_on=plan.effective_on,
+        effective_on=effective_on,
         actor=actor,
         reason=reason,
         source=RevisionSource.IMPORT,
@@ -298,7 +301,7 @@ def build_import_revision(
         sheet_name=preview.sheet_name,
         header_fingerprint=preview.header_fingerprint,
         mapping_manifest=preview.profile.manifest(),
-        effective_on=plan.effective_on,
+        effective_on=effective_on,
         decisions=decision_manifest,
     )
     return PreparedImportRevision(
@@ -321,6 +324,7 @@ def _apply_vacation_lunch(
     household_grouping_columns: tuple[str, ...] = ("mobile",),
     household_grouping_snapshot: HistoricalSnapshot | None = None,
     calendar_entry=None,
+    calendar_entries=(),
     duplicate_policy: LunchDuplicatePolicy = LunchDuplicatePolicy.UPDATE,
 ) -> tuple[ReconciliationResult, tuple[StatusEvent, ...]]:
     if result.ignored_observation_ids:
@@ -412,16 +416,26 @@ def _apply_vacation_lunch(
             raise ValueError("저장된 학교 일정을 확인할 수 없습니다. 불러오기 창을 다시 열어주세요.")
         snapshot, periods, skipped = apply_vacation_periods(
             current, snapshot, present_ids, calendar_entry,
-            school_lunch_calendar_from_snapshot(household_grouping_snapshot), duplicate_policy)
+            school_lunch_calendar_from_snapshot(household_grouping_snapshot), duplicate_policy,
+            entries=calendar_entries)
+        snapshot = replace(snapshot, memberships=tuple(
+            replace(member, period=InclusiveDateRange(
+                min(member.period.starts_on, periods[member.person_id][0].starts_on)
+            ))
+            if member.person_id in new_person_ids and member.person_id in periods else member
+            for member in snapshot.memberships
+        ))
         events = tuple(StatusEvent(
             uuid4(), revision_id, pid, Meal.LUNCH, MealStatus.DELIVERY,
             period, recorded_at, "방학 중식 명단 가져오기",
-        ) for pid, period in periods.items())
+        ) for pid, windows in periods.items() for period in windows)
+        starts_on = min((calendar_entry.period.starts_on, *(event.period.starts_on for event in events)))
+        ends_on = max((calendar_entry.period.ends_on, *(event.period.ends_on for event in events)))
         manifest = {**dict(result.decision_manifest), "vacation_scope": {
             "calendar_revision_id": str(calendar_entry.revision_id),
             "calendar_filename": calendar_entry.filename,
-            "starts_on": calendar_entry.period.starts_on.isoformat(),
-            "ends_on": calendar_entry.period.ends_on.isoformat(),
+            "starts_on": starts_on.isoformat(),
+            "ends_on": ends_on.isoformat(),
             "duplicate_policy": duplicate_policy.value,
             "kept": [str(pid) for pid in sorted(skipped, key=str)],
         }}

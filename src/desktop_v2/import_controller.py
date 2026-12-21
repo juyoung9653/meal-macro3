@@ -123,11 +123,12 @@ class GuidedRosterImportController:
             parent=parent,
         )
         model = getattr(parent, "table_model", None)
+        calendar_entries = ()
         if current_roster is not None and hasattr(wizard, "set_lunch_calendar_entries"):
             from src.services.school_calendar_history import school_calendar_import_history
             try:
-                wizard.set_lunch_calendar_entries(school_calendar_import_history(
-                    self._session.database, current_roster.revision_id))
+                calendar_entries = school_calendar_import_history(self._session.database, current_roster.revision_id)
+                wizard.set_lunch_calendar_entries(calendar_entries)
             except Exception as error:
                 self._message_box.critical(parent, "방학 기록을 읽지 못했습니다", user_error(error))
                 return GuidedImportOutcome(GuidedImportStatus.FAILED)
@@ -267,6 +268,7 @@ class GuidedRosterImportController:
                 lunch_status_events=lunch_events,
                 lunch_value_choices=value_choices if purpose is ImportPurpose.VACATION_LUNCH else None,
                 lunch_calendar_entry=calendar_entry,
+                lunch_calendar_entries=calendar_entries if calendar_entry is not None else (),
                 lunch_duplicate_policy=duplicate_policy,
                 value_choices=value_choices if purpose is ImportPurpose.DATABASE else None,
             )
